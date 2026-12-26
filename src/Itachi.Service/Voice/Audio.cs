@@ -105,6 +105,7 @@ public interface ISpeaker : IDisposable { void Play(float[] samples); void Cut()
 /// <summary>Speech output at 24 kHz with 60 ms of buffering, so an interruption is silent almost at once.</summary>
 public sealed class Speaker(Func<string?> device, Func<double> volume) : ISpeaker
 {
+    public event Action<string>? Failed;
     public const int Rate = 24000; readonly Queue<float> _q = new(); readonly object _gate = new(); Thread? _t; volatile bool _run; TaskCompletionSource _drained = Done();
     static TaskCompletionSource Done() { var t = new TaskCompletionSource(); t.SetResult(); return t; }
     public bool Playing { get { lock (_gate) return _q.Count > 0 || !_drained.Task.IsCompleted; } } public float Level { get; private set; } public event Action<float>? Levelled; public bool Duck { get; set; }
@@ -133,7 +134,7 @@ public sealed class Speaker(Func<string?> device, Func<double> volume) : ISpeake
             }
             c.Stop();
         }
-        catch (Exception e) { Log.Error("speaker", e); lock (_gate) { _run = false; _q.Clear(); _drained.TrySetResult(); } Level = 0; }
+        catch (Exception e) { Log.Error("speaker", e); Failed?.Invoke(e.Message); lock (_gate) { _run = false; _q.Clear(); _drained.TrySetResult(); } Level = 0; }
     }
     public void Dispose() => Cut();
 }

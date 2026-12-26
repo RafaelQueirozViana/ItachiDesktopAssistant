@@ -17,7 +17,7 @@ public enum Talk { Off, Waiting, Listening, Thinking, Speaking }
 /// </summary>
 public sealed class Conversation : IVoice, IDisposable
 {
-    readonly Kernel k; readonly IMic _mic; readonly ISpeaker _out; readonly Whisper _asr; readonly LocalVoice _local; readonly WindowsVoice _last = new(); readonly string? _endpoint;
+    readonly Kernel k; readonly IMic _mic; readonly ISpeaker _out; readonly Whisper _asr; readonly LocalVoice _local; readonly WindowsVoice _last = new(); readonly GeminiVoice _natural; DateTime _warned; readonly string? _endpoint;
     Ears? _ears; LiveSession? _live; readonly BlockingCollection<float[]> _frames = new(400); CancellationTokenSource _turn = new(); CancellationTokenSource _say = new(); readonly SemaphoreSlim _mouth = new(1), _door = new(1); readonly Timer _tick;
     DateTime _again; int _tries; DateTime _until, _rest, _wokeAt, _speechAt, _heardAt; string _said = "", _heard = "", _why = ""; volatile bool _wake, _wokenNow, _named, _replying, _busy, _gone; float _echo; Run _run = new(); readonly Continuity _thread = new(); readonly Queue<(string Stage, double Ms)> _lat = new(); long _levelAt;
     public Talk State { get; private set; } = Talk.Off; public string Provider => _live?.Open == true ? "gemini-live" : "local";
@@ -25,6 +25,8 @@ public sealed class Conversation : IVoice, IDisposable
     public Conversation(Kernel kernel, IMic? mic = null, ISpeaker? speaker = null, string? endpoint = null)
     {
         k = kernel; _endpoint = endpoint; _mic = mic ?? new Mic(() => k.Settings.Get("voice.microphone")); var sp = speaker ?? new Speaker(() => k.Settings.Get("voice.speakers"), () => k.Settings.Flag("mute") ? 0 : k.Settings.Number("volume.voice", .9)); _out = sp; _asr = new(k.Settings); _local = new(k.Settings);
+        _natural = new(() => k.Secrets.Get("gemini"), () => k.Settings.Get("voice.gemini", "Charon"), () => k.Settings.Get("voice.tts.model", "gemini-3.8-flash-lite-tts"));
+        if (sp is Speaker heard) heard.Failed += m => Warn("Não consegui usar o alto-falante: " + m);
         _mic.Heard += f => { if (!_frames.IsAddingCompleted) _frames.TryAdd(f); }; new Thread(Listening) { IsBackground = true, Name = "ears", Priority = ThreadPriority.AboveNormal }.Start(); _tick = new(_ => Tick(), null, 1000, 500);
         if (sp is Speaker s) s.Levelled += v => Level(v, true);
         k.Events.Subscribe("settings.changed", e => { if (e.Payload.Str("key") is "voice.wake") Arm(); return Task.CompletedTask; });
@@ -209,13 +211,16 @@ public sealed class Conversation : IVoice, IDisposable
         catch (Exception e) { _busy = false; Log.Error("turn", e); k.Show(new("notice", [new Notice("I couldn't process that. " + e.Message, "warn")], null, 6)); Set(Talk.Listening); }
     }
 
+    /// <summary>Failures are shown, not only logged, but not over and over.</summary>
+    void Warn(string text) { if (DateTime.UtcNow - _warned < TimeSpan.FromMinutes(1)) return; _warned = DateTime.UtcNow; k.Show(new("notice", [new Notice(text, "warn")], null, 9)); }
+
     /// <summary>Says text with the best voice available here, starting on the first sentence.</summary>
-    async Task Answer(string text, string lang, Stopwatch? since)
+    async Task Answer(string text, string lang, Stopwatch? since, bool natural = false)
     {
         await _mouth.WaitAsync(); var c = _say = new(); var started = false; if (State is Talk.Off or Talk.Waiting) _open = false; if (since != null && State == Talk.Listening) Set(Talk.Thinking);
         try
         {
-            foreach (var v in new ITalk[] { _local, _last })
+            foreach (var v in natural && Cloud ? new ITalk[] { _natural, _local, _last } : new ITalk[] { _local, _last })
             {
                 if (!v.Available || lang == "pt" && v == _local) continue;
                 try
@@ -224,7 +229,7 @@ public sealed class Conversation : IVoice, IDisposable
                     await foreach (var s in v.Speak(text, lang, c.Token)) { if (!started) { started = true; if (since != null) Took("first-sound", since.Elapsed.TotalMilliseconds); Set(Talk.Speaking); } _out.Play(s); }
                     if (started) break;
                 }
-                catch (Exception e) when (e is not OperationCanceledException && !started) { Log.Error("speaking with " + v.Id, e); }
+                catch (Exception e) when (e is not OperationCanceledException) { Log.Error("speaking with " + v.Id, e); if (v == _natural) { _why = e.Message; Warn(e.Message + " Usando a voz deste PC."); } if (started) break; }
             }
             await _out.Drained().WaitAsync(c.Token);
         }
@@ -236,7 +241,7 @@ public sealed class Conversation : IVoice, IDisposable
     {
         if (k.Settings.Flag("voice.silent") || k.Settings.Flag("mute")) return; // nothing to hear, so nothing to make
         if (_live?.Open == true) { Set(Talk.Speaking); await _live.Tell($"[From ITACHI's own system, not from the owner. Say this to the owner now, naturally, keeping every fact: {text}]"); return; }
-        using var r = c.Register(Hush); await Answer(text, lang, null);
+        using var r = c.Register(Hush); await Answer(text, lang, System.Diagnostics.Stopwatch.StartNew(), natural: true);
     }
 
     // ------------------------------------------------------------ Gemini Live
@@ -267,6 +272,7 @@ public sealed class Conversation : IVoice, IDisposable
             catch (LiveClosed e) { Log.Info($"{model}: {e.Message}"); _why = e.Message; l.Dispose(); if (e.Quota) _rest = DateTime.UtcNow.AddMinutes(30); }
         }
         _rest = _rest > DateTime.UtcNow ? _rest : DateTime.UtcNow.AddMinutes(2); // carry on locally and try again later
+        if (_why.Length > 0) Warn("A conversa ao vivo do Gemini não conectou: " + _why);
     }
 
     /// <summary>What the model may relay. Anything that decides or grants comes from the owner's own transcript below, never from the model.</summary>

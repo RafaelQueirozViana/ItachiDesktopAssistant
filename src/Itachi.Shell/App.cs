@@ -124,6 +124,7 @@ public sealed class App : IDisposable
         {
             case "scene": Show(d.GetProperty("scene").Deserialize<Scene>(Json.Options)!); break;
             case "clear": Clear(); break;
+            case "approval.closed": if (_ask == d.Str("id")) Clear(); break;
             case "core": Optics(d.Str("state") ?? "", d.Str("step")); break;
             case "sound": if (!_hidden) _sounds.Play(d.Str("name") ?? "tick"); break;
             case "volume": _sounds.Interface = (float)(d.Num("interface") ?? _sounds.Interface); _sounds.Startup = (float)(d.Num("startup") ?? _sounds.Startup); _sounds.Muted = d.Bool("mute") ?? _sounds.Muted; break;

@@ -180,6 +180,7 @@ public sealed partial class App
         {
             case "scene": Prepare(d.GetProperty("scene").Deserialize<Scene>(Json.Options)!); break;
             case "clear": CloseAll(false); break;
+            case "approval.closed": if (Of("approval") is Approval answered && answered.Key == d.Str("id")) { answered.Dismiss(); Rects(); } break;
             case "panels": Act("voice", d.Str("op") ?? ""); break;
             case "core":
                 _preview = false;

@@ -41,7 +41,7 @@ public sealed partial class Assistant(Kernel k)
         await _turn.WaitAsync(outer);
         try
         {
-            _via = via;
+            _via = via; _spoken = lang;
             _run = CancellationTokenSource.CreateLinkedTokenSource(outer, k.Guardian.Stop); k.Mood("thinking"); k.TalkingUntil = k.Clock.Now.AddMinutes(10);
             try { r = many != null ? await Steps(null, many, 0, lang, _run.Token) : i != null ? await Fast(i, text, _run.Token) : await Deep(text, lang, _run.Token); }
             catch (OperationCanceledException) { if (i == null && many == null) _cut = text; r = new(L(lang, "Stopped.", "Ruk gaya.", "रुक गया।"), null, lang); }
@@ -70,21 +70,12 @@ public sealed partial class Assistant(Kernel k)
         var q = new ActionRequest(capability, args, origin, trigger, summary, tainted, named); var o = await k.Guardian.Run(q, summary, f, cancel: c); if (capability is "input.act" or "app.launch" or "media.pause" or "window.manage" or "window.close" or "file.open" or "url.open") k.ActedAt = k.Clock.Now; if (o.Ok) Did(summary);
         if (o.Approval is { } id)
         {
-            _resume[id] = a => k.Guardian.Run(q, summary, f, a); _lastPending = id; k.Sound("warn");
-            return new(L(lang, $"{summary}? I need your approval.", $"{summary}? Aapki permission chahiye.", $"{summary}? आपकी अनुमति चाहिए।"), new("notice", [new Ask(id, summary + "?", detail ?? o.Message)], null, 90), lang, Approval: id);
+            _resume[id] = async a => { var done = await k.Guardian.Run(q, summary, f, a); if (done.Ok) { Did(summary); if (undo != null) _undo.Push((summary, undo)); } return done; }; _lastPending = id; k.Sound("warn");
+            return new(L(lang, $"{summary}? I need your approval.", $"{summary}? Aapki permission chahiye.", $"{summary}? आपकी अनुमति चाहिए।"), new("notice", [new Ask(id, summary + "?", detail ?? (capability == "input.act" && summary.StartsWith("Press") ? o.Message + " Ao aprovar, faço também os outros cliques comuns desta tarefa neste app." : o.Message))], null, 90), lang, Approval: id);
         }
         if (o.Ok && undo != null) _undo.Push((summary, undo));
         if (o.Ok && o.Verified) k.Sound("done"); else if (!o.Ok) k.Sound("error"); // the completion tone means verified, nothing less
         return new(o.Message, Note(o.Message, o.Ok ? o.Verified ? "normal" : "quiet" : "warn", 5), lang, Ok: o.Ok);
-    }
-
-    public async Task<Reply> Decide(string id, bool yes, string lang = "en")
-    {
-        var a = k.Guardian.Decide(id, yes, Origin.Owner); if (a == null) return new(L(lang, "There's nothing waiting for approval.", "Approval ke liye kuch pending nahi hai.", "स्वीकृति के लिए कुछ बाकी नहीं है।"));
-        if (!yes) { _resume.TryRemove(id, out _); _rest = null; return new(L(lang, "Understood. I won't.", "Theek hai, nahi karunga.", "ठीक है, नहीं करूँगा।")); }
-        if (!_resume.TryRemove(id, out var go)) return new(L(lang, "That approval is from before I restarted, so please ask me again.", "Main restart hua tha, please dobara boliye.", "मैं दोबारा शुरू हुआ था, कृपया फिर से कहिए।"));
-        var o = await go(id); k.Sound(o is { Ok: true, Verified: true } ? "done" : o.Ok ? "tick" : "error"); if (o.Ok && _rest is { } rest && rest.Approval == id) { _rest = null; return await Steps(rest.Name, rest.Left, rest.Done, lang, k.Guardian.Stop, rest.All); }
-        return new(o.Message, Note(o.Message, o.Ok ? "good" : "warn"));
     }
 
     // ------------------------------------------------------------------ several commands in a row
@@ -407,23 +398,24 @@ public sealed partial class Assistant(Kernel k)
     /// <summary>Whether an answer owns up to something not having worked.</summary>
     public static bool Admits(string t) => Regex.IsMatch(t, @"\b(não|nao|falhou|negado)\b|\b(not|cannot|unable|fail(ed)?|couldn|blocked|switched off|denied|nahi|nahin|permission)\b|n['’]t\b|नहीं|अनुमति", RegexOptions.IgnoreCase);
 
-    async Task<Reply> Deep(string text, string lang, CancellationToken c)
+    async Task<Reply> Deep(string text, string lang, CancellationToken c, Paused? from = null, string? note = null)
     {
         if (!k.Cortex.Available()) return new(L(lang, "That needs my thinking model, and none is available right now. You can set one up in settings, under AI. Direct commands still work.", "Iske liye thinking model chahiye, jo abhi available nahi hai. Seedhe commands chalenge.", "इसके लिए सोचने वाला मॉडल चाहिए, जो अभी उपलब्ध नहीं है।"), null, lang);
-        if (Regex.IsMatch(text, @"\b(research|deep dive|investigate)\b", RegexOptions.IgnoreCase) && NeedsDepth(text + " research")) return await Research.Topic(k, text, lang, c);
-        var deep = Mangekyo || NeedsDepth(text); var run = new Run { Words = text }; run.Seen(text); if (deep) k.Core("deep", "Thinking it through"); var opened = deep; string? ask = null; Scene? shown = null;
-        var did = new List<string>(); var head = Title(text.Length > 64 ? text[..62].TrimEnd() + "…" : text); var tools = Tools.For(k, this, text, lang, run, (id, s) => { ask = id; shown = s; }, s => shown = s); var talk = Talk(); talk.Add(("user", Context(text, lang) + text));
+        if (from == null && Regex.IsMatch(text, @"\b(research|deep dive|investigate)\b", RegexOptions.IgnoreCase) && NeedsDepth(text + " research")) return await Research.Topic(k, text, lang, c);
+        var deep = Mangekyo || NeedsDepth(text); var run = from?.Run ?? new Run { Words = text }; if (from == null) run.Seen(text); else run.Words = text; if (deep) k.Core("deep", "Thinking it through"); var opened = deep; string? ask = null; Scene? shown = null;
+        var did = from?.Did ?? []; var head = Title(text.Length > 64 ? text[..62].TrimEnd() + "…" : text); var tools = Tools.For(k, this, text, lang, run, (id, s) => { ask = id; shown = s; }, s => shown = s); var talk = Talk(); talk.Add(("user", Context(text, lang) + text)); if (note != null) { talk.Add(("assistant", "I asked for approval and waited.")); talk.Add(("user", note)); }
         Task<Thought> Think(bool must = false) => k.Cortex.Think(Persona(lang, deep), talk, must ? [.. tools, None] : tools, deep, run.Private, n =>
         {
             var d = Tools.Doing(n); if (!opened) { opened = true; k.Core("open", d); } else k.Core("step", d); if (did.Count == 0 || did[^1] != d) did.Add(d); if (did.Count > 1) k.Steps(head, did, did.Count - 1);
         }, c, taints: Tools.Outside, must: must);
         var thought = await Think();
         // "I'll remind you at 6:34" with no reminder behind it is worse than no answer. Nothing was done, so asking once more can't do anything twice.
-        if (ask == null && run.Verified + run.Failed == 0 && Claims(thought.Text) && !Regex.IsMatch(text, @"^\s*(did|have|has|had|what|when|which|why|kya|क्या)\b", RegexOptions.IgnoreCase))
+        if (ask == null && from == null && run.Verified + run.Failed == 0 && Claims(thought.Text) && !Regex.IsMatch(text, @"^\s*(did|have|has|had|what|when|which|why|kya|क्या)\b", RegexOptions.IgnoreCase))
         {
             Log.Info("claimed without acting; asked again"); talk.Add(("assistant", thought.Text)); talk.Add(("user", "[Check, not from the owner] You said you did or will do something, but no tool ran, so nothing happened. Call the right tool now, or none_fits.")); thought = await Think(true);
             if (ask == null && run.Verified + run.Failed == 0 && Claims(thought.Text)) thought = thought with { Text = L(lang, "I haven't done that. I couldn't turn it into an action, so please say it more directly.", "Yeh abhi nahi hua. Thoda seedha boliye, jaise “30 minute baad yaad dilana”.", "यह अभी नहीं हुआ। थोड़ा सीधे बोलिए।") };
         }
+        if (ask != null) _paused[ask] = new(run, text, lang, did, null, (from?.Round ?? 0) + 1);
         if (did.Count > 1) k.Steps(head, did, ask == null && run.Failed == 0 ? did.Count : did.Count - 1, ask != null ? "working" : run.Failed > 0 ? "failed" : "done");
         var t = Regex.Replace(thought.Text, @"\*+|`+|^#+\s*|(?<!\w)_+|_+(?!\w)", "", RegexOptions.Multiline).Trim(); // file_names keep their underscores
         if (t.Length == 0) t = L(lang, "I worked on it but have nothing useful to say.", "Koshish ki, par kuch kaam ka nahi mila.", "कोशिश की, पर कुछ काम का नहीं मिला।");
@@ -448,6 +440,10 @@ public sealed class Run
     public void On(nint h) { Window = h; WindowAt = DateTime.UtcNow; }
     /// <summary>Something other than the window in front was read, such as a page or a mail, so nothing may be pressed on the strength of it.</summary>
     public bool Foreign; public int Presses;
+    string? _trusted; DateTime _trustedUntil;
+    public void Trust(string app) { _trusted = app; _trustedUntil = DateTime.UtcNow.AddMinutes(2); }
+    public void Distrust() => _trusted = null;
+    public bool Trusts(string app) => Presses <= 15 && DateTime.UtcNow < _trustedUntil && string.Equals(_trusted, app, StringComparison.OrdinalIgnoreCase);
     public bool Tainted, Private; public int Verified, Failed; public string? Why; readonly HashSet<string> _given = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>Remembers addresses that appeared word for word in the request or in a source.</summary>
     public void Seen(string text) { foreach (System.Text.RegularExpressions.Match m in Regex.Matches(text, @"https?://[^\s""'<>|\])]+")) _given.Add(m.Value.TrimEnd('.', ',', ';')); }

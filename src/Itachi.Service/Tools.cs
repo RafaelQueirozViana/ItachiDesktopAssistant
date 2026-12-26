@@ -32,7 +32,7 @@ public static class Tools
         // Every effect passes here: origin is the model, never the owner, and taint carries forward.
         async Task<string> Act(string cap, object args, string summary, Func<CancellationToken, Task<Outcome>> f, CancellationToken c, Func<Task<Outcome>>? undo = null, bool named = false)
         {
-            var r = await a.Act(cap, args, summary, trigger, f, lang, Origin.Model, run.Tainted, named, undo: undo, c: c); if (r.Approval is { } id) { asked(id, r.Scene!); return "Waiting for the owner's approval on screen. Do not repeat this. Tell them what you want to do and why."; }
+            var r = await a.Act(cap, args, summary, trigger, f, lang, Origin.Model, run.Tainted, named, undo: undo, c: c); if (r.Approval is { } id) { asked(id, r.Scene!); return "Waiting for the owner's approval on screen. Do not repeat this and do not call more tools now: the task resumes by itself once they approve. Tell them briefly what you want to do."; }
             // A refusal has to be unmistakable: "You switched this off" once came back to the owner as "I've paused the music".
             if (!r.Ok) { run.Failed++; run.Why = r.Text; return $"NOT DONE. Nothing happened. Reason: {r.Text} Tell the owner plainly that you could not do it."; }
             run.Verified++; return r.Scene?.Parts.OfType<Notice>().Any(n => n.Tone == "quiet") == true ? "Sent, but not confirmed: " + r.Text : r.Text;
@@ -56,7 +56,7 @@ public static class Tools
         string Absent(JsonElement e) => e.Str("app") is { Length: > 0 } n ? $"{n} has no open window. Call app_open first, then try again." : "No window is open.";
         async Task<string> PressIt(Target t, string app, CancellationToken c)
         {
-            run.Presses++; run.On(t.Window); var r = await Act("input.act", new { app, press = t.Name }, $"Press “{(t.Name.Length > 60 ? t.Name[..58] + "…" : t.Name)}” in {app}", x => k.Hands.Press(t, x), c, named: Asked(t.Name, t.Kind)); await Task.Delay(250, c); return Desk.Working() is { } w && !r.StartsWith("Waiting") ? $"{r} The window now shows “{w.Title}”. Call screen_look to see what it shows before the next step." : r;
+            run.Presses++; run.On(t.Window); var r = await Act("input.act", new { app, press = t.Name }, $"Press “{(t.Name.Length > 60 ? t.Name[..58] + "…" : t.Name)}” in {app}", x => k.Hands.Press(t, x), c, named: Asked(t.Name, t.Kind) || run.Trusts(app) && !Onscreen.Risky(t.Name, t.Kind)); await Task.Delay(250, c); return Desk.Working() is { } w && !r.StartsWith("Waiting") ? $"{r} The window now shows “{w.Title}”. Call screen_look to see what it shows before the next step." : r;
         }
         var list = new List<Tool>
         {

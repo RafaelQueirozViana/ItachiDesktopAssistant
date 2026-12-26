@@ -91,6 +91,12 @@ public static class Router
         ("undo", @"^(undo|undo that|put it back|wapas karo|वापस करो)[.!]*$"),
         ("approve", @"^(?:(?:yes|ok|okay|arre|are|bhai|haan?|ji|maine kaha(?: na)?|mene kaha|अरे|हाँ|हां|जी|ओके|भाई|मैंने कहा(?: ना)?|मैंने बोला)[, ]+)*(?:(?:approved?|go ahead|do it|allowed|allow it|permission granted|you have (?:my )?permission|kar (?:do|de|na)|karo|कर (?:दो|दे|ना)|करो)(?: na| ना| bhai| भाई| please)*|(?:(?:meri|mera|mere|taraf se|meri taraf se|मेरी|मेरी तरफ से)[, ]+)*(?:anumati|permission|parmishan|sahmati|ijaa?zat|approval|अनुमति|परमिशन|पर्मिशन|सहमति|इजाज़त|इजाजत|मंज़ूरी|मंजूरी) (?:hai|he|di|de di|dee|है|हैं|दी|दे दी|दिया|दे रहा हूँ)(?:[,.। ]+.{2,24})?)[.!।]*$"),
         ("decline", @"^(no[, ]*)?(decline|don'?t|don'?t do it|cancel that|mat karo|nahi|रहने दो|मत करो|नहीं)[.!]*$"),
+        ("stop", @"^(pare|para|parar|pare tudo|pare de falar|para de falar|chega)[.!]*$"),
+        ("undo", @"^(desfazer|desfaz|desfaça)( isso)?[.!]*$"),
+        ("approve", @"^(?:(?:sim|ok|claro|isso|beleza)[,. ]+)*(?:sim|pode|pode sim|pode fazer|pode criar|pode salvar|autorizo|autorizado|aprovo|aprovado|confirmo|confirmado|manda ver|faz isso)(?: por favor)?[.!]*$"),
+        ("decline", @"^(?:(?:não|nao)[,. ]+)?(?:não|nao|recuso|cancela|cancele|não faz|não faça|não autorizo|deixa pra lá)[.!]*$"),
+        ("quiet.on", @"^(fique quieto|fica quieto|silêncio|modo silencioso)[.!]*$"),
+        ("quiet.off", @"^(pode falar|pode voltar a falar)[.!]*$"),
         ("quiet.off", @"\b(you can (talk|speak)( again)?|unmute|(quiet|silent|do not disturb|dnd|privacy|recording|meeting|gaming) mode off|turn off (quiet|dnd|do not disturb|privacy|recording|meeting|gaming)|ab bol sakte ho)\b|(अब बोल सकते हो)"),
         ("quiet.on", @"^(please )?(go to |turn on |enable |start )?(?<mode>quiet|silent|do not disturb|dnd|privacy|recording|meeting|gaming)( mode)?( on| karo| please)?(?: for (?<for>.+))?[.!]*$|^(be quiet|shut up|chup|chup raho|chup ho jao|चुप|चुप रहो)(?: for (?<for>.+))?[.!]*$|^i'?m (?<mode>recording)( now)?[.!]*$"),
         ("break", $@"^(?<n>{N}) ?(more )?(minutes?|mins?|minat|मिनट)( more| aur| please| break| और)?[.!]*$|\b(take|taking|need|give me) a (?:(?<n>{N})[ -]minutes? )?break\b|\bbreak le raha\b"),
@@ -150,6 +156,7 @@ public static class Router
     public static string Language(string text)
     {
         if (text.Any(c => c is >= 'ऀ' and <= 'ॿ')) return "hi";
+        if (Portuguese.Is(text)) return "pt";
         var words = text.ToLowerInvariant().Split([' ', ',', '.', '?', '!'], StringSplitOptions.RemoveEmptyEntries);
         return words.Count(HinglishWords.Contains) >= (words.Length <= 4 ? 1 : 2) ? "hinglish" : "en";
     }

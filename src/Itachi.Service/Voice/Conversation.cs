@@ -202,7 +202,7 @@ public sealed class Conversation : IVoice, IDisposable
             if (_named) { _named = false; if (!Called(h.Text)) { Log.Info("woken by something that wasn't the name; ignored"); Rest(); return; } }
             if (text.Length < 2) { if (h.Text.Length > 0) await Answer("Yes?", "en", w); Set(Talk.Listening); return; }
             k.Pipe.Broadcast("sound", new { name = "heard" }); k.Pipe.Broadcast("caption", new { who = "owner", text, more = false });
-            _busy = true; var ask = k.Assistant.Ask(text, "voice", false, cts.Token); if (await Task.WhenAny(ask, Task.Delay(1800, cts.Token)) != ask && !cts.IsCancellationRequested) _ = Answer(k.Local.Starting ? Router.Language(text) switch { "hi" => "मैं अभी जाग रहा हूँ, एक मिनट दीजिए।", "hinglish" => "Main abhi jaag raha hoon, ek minute dijiye.", _ => "I'm still waking up. Give me up to a minute." } : Router.Language(text) switch { "hi" => "एक क्षण।", "hinglish" => "Ek second.", _ => "One moment." }, Router.Language(text), null);
+            _busy = true; var ask = k.Assistant.Ask(text, "voice", false, cts.Token); if (await Task.WhenAny(ask, Task.Delay(1800, cts.Token)) != ask && !cts.IsCancellationRequested) _ = Answer(k.Local.Starting ? Router.Language(text) switch { "hi" => "मैं अभी जाग रहा हूँ, एक मिनट दीजिए।", "hinglish" => "Main abhi jaag raha hoon, ek minute dijiye.", "pt" => "Ainda estou iniciando. Me dê um minuto.", _ => "I'm still waking up. Give me up to a minute." } : Router.Language(text) switch { "hi" => "एक क्षण।", "hinglish" => "Ek second.", "pt" => "Um momento.", _ => "One moment." }, Router.Language(text), null);
             var r = await ask; _busy = false; Took("decide", r.Ms); if (r.Text.Length > 0) { k.Pipe.Broadcast("caption", new { who = "itachi", text = r.Text, more = false }); await Answer(r.Text, r.Lang, w); } if (r.Intent is "stop" or "rest" or "quiet.on" or "hide") { Rest(); return; } if (!cts.IsCancellationRequested) Set(Talk.Listening);
         }
         catch (OperationCanceledException) { if (_turn == cts) { _busy = false; if (State == Talk.Thinking) Set(Talk.Listening); } }
@@ -217,10 +217,10 @@ public sealed class Conversation : IVoice, IDisposable
         {
             foreach (var v in new ITalk[] { _local, _last })
             {
-                if (!v.Available) continue;
+                if (!v.Available || lang == "pt" && v == _local) continue;
                 try
                 {
-                    if (v == _last) { _why = _local.Available ? "The offline voice failed, so this is Windows' basic voice." : "The offline voice isn't downloaded, so this is Windows' basic voice."; k.Events.Publish("voice.emergency", new { }); }
+                    if (v == _last && lang != "pt") { _why = _local.Available ? "The offline voice failed, so this is Windows' basic voice." : "The offline voice isn't downloaded, so this is Windows' basic voice."; k.Events.Publish("voice.emergency", new { }); }
                     await foreach (var s in v.Speak(text, lang, c.Token)) { if (!started) { started = true; if (since != null) Took("first-sound", since.Elapsed.TotalMilliseconds); Set(Talk.Speaking); } _out.Play(s); }
                     if (started) break;
                 }
@@ -298,7 +298,7 @@ public sealed class Conversation : IVoice, IDisposable
         var p = k.Plan(); var now = k.Clock.Now; var next = p.Outlooks.Where(o => o.Task.Actor == Actor.Owner && o.BlockedBy.Length == 0).OrderBy(o => o.MustStart ?? o.Finish).Take(3).Select(o => o.Task.Title);
         return $"""
             You are the voice of ITACHI, the personal intelligence system of one person{k.Assistant.About}. You are calm, exact and quietly witty, never servile. Call them "{k.Settings.Get("address", "sir")}" occasionally. Your name is said ih-TAH-chee.
-            Speak in short, natural sentences. Mirror their language exactly: English, Hindi, or the Hinglish mix they use, switching when they do. Slow down for names, numbers and dates. Never read out lists, markup or web addresses.
+            Speak in short, natural sentences. The owner is Brazilian: speak Brazilian Portuguese by default, and switch only when they clearly speak another language. Slow down for names, numbers and dates. Never read out lists, markup or web addresses.
             It is {now.LocalDateTime:dddd d MMMM yyyy, h:mm tt}. Next on their plan: {(next.Any() ? string.Join("; ", next) : "nothing recorded")}.
             You can see inside every open app and use it, not only the browser: screen_look lists the videos, links, chats, messages, file names and buttons; press clicks one by its number; type_text fills a search box; scroll moves the page. Name the app they mean, such as WhatsApp. When they ask you to open, play or click something, call screen_look, choose the closest match yourself, and press it. If it isn't there, scroll and look again. To open a chat by name or number, press it in the list, or type it into the app's search box, look again and press it. To open a file in a chat, press the file or its View or Open button. Never say you can't see the screen or can't click.
             Their order is enough. Never ask "shall I?" or ask for permission before opening, closing, clicking, playing, typing or switching something they told you to: do it, then say so in a few words. If a tool itself says approval is needed, and only then, ask once. To close an app use window with close.

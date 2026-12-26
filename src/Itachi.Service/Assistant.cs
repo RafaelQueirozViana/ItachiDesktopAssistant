@@ -19,7 +19,7 @@ public sealed partial class Assistant(Kernel k)
     readonly Stack<(string What, Func<Task<Outcome>> Do)> _undo = new(); readonly ConcurrentDictionary<string, Func<string, Task<Outcome>>> _resume = new();
     CancellationTokenSource _run = new(); string _lastPending = "", _via = ""; readonly SemaphoreSlim _turn = new(1);
 
-    static string L(string lang, string en, string hinglish, string hi) => lang switch { "hi" => hi, "hinglish" => hinglish, _ => en };
+    static string L(string lang, string en, string hinglish, string hi) => lang switch { "hi" => hi, "hinglish" => hinglish, "pt" => Portuguese.Say(en), _ => en };
     static Scene Note(string t, string tone = "normal", int s = 8) => new("notice", [new Notice(t, tone)], null, s);
     string Sir => k.Settings.Get("address", "sir");
 
@@ -368,7 +368,7 @@ public sealed partial class Assistant(Kernel k)
 
     string Persona(string lang, bool deep) => $"""
         You are ITACHI, the personal intelligence system of one person{About}. Calm, precise, quietly witty when the moment is light, never servile, never flattering. Address them as "{Sir}" at most once.
-        Reply in {(lang == "hi" ? "Hindi in Devanagari" : lang == "hinglish" ? "natural Hinglish in Latin letters" : "English")}, matching how they spoke.
+        Reply in {(lang == "hi" ? "Hindi in Devanagari" : lang == "hinglish" ? "natural Hinglish in Latin letters" : lang == "pt" ? "Brazilian Portuguese" : "English")}, matching how they spoke.
         Begin with the answer or recommendation itself, as a short sentence, then the reasons.
         Your reply is spoken aloud and shown as one short text: {(deep ? "up to 120 words" : "one to three sentences")}, no markdown, no lists, no emoji.
         Act only through tools. If a tool says approval is needed, say so and stop. Report exactly what tools returned; if something failed or is unverified, say that. Never invent numbers, names, quotes, prices or events, and never say what the owner has done, studied, filmed or likes unless a tool or the notes beside the request say so. When you don't know, say so.
@@ -391,7 +391,7 @@ public sealed partial class Assistant(Kernel k)
     /// </summary>
     string Context(string text, string lang)
     {
-        var now = k.Clock.Now; var s = new System.Text.StringBuilder($"[Now: {now.LocalDateTime:dddd d MMMM yyyy, h:mm tt}, {TimeZoneInfo.Local.StandardName}. Answer in {(lang == "hi" ? "Hindi, in Devanagari script" : lang == "hinglish" ? "Hinglish, in Latin letters" : "English")}."); if (CloudMind.Away(k.Settings)) return s.Append("]\n").ToString();
+        var now = k.Clock.Now; var s = new System.Text.StringBuilder($"[Now: {now.LocalDateTime:dddd d MMMM yyyy, h:mm tt}, {TimeZoneInfo.Local.StandardName}. Answer in {(lang == "hi" ? "Hindi, in Devanagari script" : lang == "hinglish" ? "Hinglish, in Latin letters" : lang == "pt" ? "Brazilian Portuguese" : "English")}."); if (CloudMind.Away(k.Settings)) return s.Append("]\n").ToString();
         lock (_did) { var d = _did.Where(x => now - x.At < TimeSpan.FromMinutes(30)).TakeLast(5).ToList(); if (d.Count > 0) s.Append(" Just done: " + string.Join("; ", d.Select(x => x.What)) + "."); }
         // Only what the owner said or confirmed. Anything learned from outside has to be looked up, where it is marked as such.
         var f = k.Memory.Search(text, 12).Where(x => x.Fact.Origin == Origin.Owner && !x.Fact.Stale(now)).Take(5).ToList(); if (f.Count > 0) s.Append(" From memory: " + string.Join("; ", f.Select(x => $"{x.Entity.Name}, {x.Fact.Key}: {(x.Fact.Value.Length > 160 ? x.Fact.Value[..160] + "…" : x.Fact.Value)}")) + ".");
@@ -400,12 +400,12 @@ public sealed partial class Assistant(Kernel k)
 
     /// <summary>Whether an answer says something was done, or promises to do it.</summary>
     static readonly Tool None = new("none_fits", "Use this when no other tool can do what was asked.", new { type = "object", properties = new { } }, (_, _) => Task.FromResult("Nothing was done. Tell the owner plainly that you can't do this."));
-    public static bool Claims(string t) => Regex.IsMatch(t, @"\bI(['’]ve| have|['’]ll| will|['’]m| am)( now| just| already| also)? (set|paus|play|open|clos|lower|rais|turn|mut|add|sav|creat|schedul|remind|sen[dt]|mov|delet|cancel|mark|remov|minimi|maximi|arrang|start|stopp|updat|wak|notif|mak)\w*|(?<!nahin? )\b(kar|laga|khol|bana|chala|rok|bhej|dila|rakh|utha) (diya|di|diye|dunga|doonga|dungi|raha|rahi)\b|(?<!नहीं )(कर|लगा|खोल|बना|चला|रोक|भेज|दिला|उठा) (दिया|दी|दिए|दूँगा|दूंगा|रहा|रही)", RegexOptions.IgnoreCase);
+    public static bool Claims(string t) => Regex.IsMatch(t, @"\b(criei|abri|fechei|salvei|apaguei|enviei|alterei|atualizei|vou (criar|abrir|fechar|salvar|apagar|enviar|alterar))\b|\bI(['’]ve| have|['’]ll| will|['’]m| am)( now| just| already| also)? (set|paus|play|open|clos|lower|rais|turn|mut|add|sav|creat|schedul|remind|sen[dt]|mov|delet|cancel|mark|remov|minimi|maximi|arrang|start|stopp|updat|wak|notif|mak)\w*|(?<!nahin? )\b(kar|laga|khol|bana|chala|rok|bhej|dila|rakh|utha) (diya|di|diye|dunga|doonga|dungi|raha|rahi)\b|(?<!नहीं )(कर|लगा|खोल|बना|चला|रोक|भेज|दिला|उठा) (दिया|दी|दिए|दूँगा|दूंगा|रहा|रही)", RegexOptions.IgnoreCase);
 
     string Unconnected() => k.Connectors?.All.Where(x => x.Missing() != null).Select(x => x.Name).ToArray() is { Length: > 0 } n ? Phrase.List(n) : "nothing";
 
     /// <summary>Whether an answer owns up to something not having worked.</summary>
-    public static bool Admits(string t) => Regex.IsMatch(t, @"\b(not|cannot|unable|fail(ed)?|couldn|blocked|switched off|denied|nahi|nahin|permission)\b|n['’]t\b|नहीं|अनुमति", RegexOptions.IgnoreCase);
+    public static bool Admits(string t) => Regex.IsMatch(t, @"\b(não|nao|falhou|negado)\b|\b(not|cannot|unable|fail(ed)?|couldn|blocked|switched off|denied|nahi|nahin|permission)\b|n['’]t\b|नहीं|अनुमति", RegexOptions.IgnoreCase);
 
     async Task<Reply> Deep(string text, string lang, CancellationToken c)
     {

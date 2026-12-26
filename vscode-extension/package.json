@@ -1,0 +1,13 @@
+{
+  "name": "itachi-bridge",
+  "displayName": "ITACHI Bridge",
+  "description": "Tells ITACHI which file and selection you are on, and shows its changes as a diff.",
+  "version": "0.1.1",
+  "publisher": "itachi",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/RafaelQueirozViana/ItachiDesktopAssistant" },
+  "engines": { "vscode": "^1.80.0" },
+  "activationEvents": ["onStartupFinished"],
+  "main": "./extension.js",
+  "extensionKind": ["ui"]
+}

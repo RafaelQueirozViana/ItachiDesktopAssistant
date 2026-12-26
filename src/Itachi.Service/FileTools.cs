@@ -26,11 +26,12 @@ public static class FileTools
 
         Task<string> Save(SafeFiles disk, string path, string content, CancellationToken c)
         {
-            var apply = disk.Prepare(path, content); SafeFiles.Change? done = null;
+            var editor = EditorBridge.Default; editor.EnsureSaved(path);
+            var apply = disk.Prepare(path, content); SafeFiles.Change? done = null; editor.Propose(path, content);
             var verb = File.Exists(path) ? "Overwrite" : "Create";
             // The approval is bound to a fingerprint of the content, so the content itself isn't stored in the log.
             return act("files.write", new { path, content = Short(content) }, $"{verb} {path} ({content.Split('\n').Length} lines)",
-                _ => { done = apply(); return Task.FromResult(new Outcome(true, $"{(verb == "Create" ? "Created" : "Updated")} {path}.", File.Exists(path))); }, c,
+                _ => { editor.EnsureSaved(path); done = apply(); return Task.FromResult(new Outcome(true, $"{(verb == "Create" ? "Created" : "Updated")} {path}.", File.Exists(path))); }, c,
                 () => { SafeFiles.Undo(done!); return Task.FromResult(new Outcome(true, "")); });
         }
 

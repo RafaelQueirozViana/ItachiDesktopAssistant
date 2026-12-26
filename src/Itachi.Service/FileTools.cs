@@ -20,6 +20,22 @@ public static class FileTools
     const string Where = "A full path, or one starting with Desktop, Documents or Downloads, e.g. 'Desktop/site/index.html'.";
     const string End = "<<<ITACHI_END>>>";
 
+    sealed record Written(string Text, string Provider);
+
+    /// <summary>The code model first; the talking model when it is unavailable or out of quota.</summary>
+    static async Task<Written> Author(Kernel k, string system, string ask, CancellationToken c)
+    {
+        if (k.Cloud.Available && k.Cloud.CodeModel is { } model)
+            try { return new(await k.Cloud.WriteCode(system, ask, model, c), model); }
+            catch (Exception e) when (!c.IsCancellationRequested)
+            {
+                Log.Info($"code model {model}: {e.Message}");
+                k.Show(new("notice", [new Notice($"O modelo de código ({model}) falhou: {e.Message} Usando o modelo de conversa.", "warn")], null, 12));
+            }
+        var t = await k.Cortex.Think(system, [("user", ask)], [], true, false, null, c, maxSteps: 0);
+        return new(t.Text, t.Provider);
+    }
+
     public static List<Tool> For(Kernel k, Run run, Gate act, Func<string, string, string> wrap)
     {
         SafeFiles Disk() => new(Files.Roots(k), Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ItachiBackups"));
@@ -69,7 +85,7 @@ public static class FileTools
                 var disk = Disk(); var path = disk.Resolve(Need(e, "path"));
                 return Save(disk, path, disk.Edited(path, Need(e, "old"), e.Str("new") ?? ""), c);
             }),
-            new("code_write", "Write a new code file, or change an existing one, from a description. Use this for any request to program something. It writes the whole file and saves it after the owner approves. Never type code into an editor with type_text. For a small change to an existing file, use file_read and file_edit instead: it is much faster.", Obj(new { path = S(Where), instructions = S("everything the owner wants, in detail, with their own requirements") }, "path", "instructions"), async (e, c) =>
+            new("code_write", "Write a new code file, or change an existing one, from a description. Use this for any request to program something. It writes the whole file and saves it after the owner approves. Never type code into an editor with type_text. For a small change to an existing file, use file_read and file_edit instead: it is much faster.", Obj(new { path = S(Where), instructions = S("everything the owner wants, in detail, with their own requirements"), related = new { type = "array", items = new { type = "string" }, description = "up to 4 full paths of files this one must agree with" } }, "path", "instructions"), async (e, c) =>
             {
                 var disk = Disk(); var path = disk.Resolve(Need(e, "path")); var wanted = Need(e, "instructions");
                 var old = File.Exists(path) ? disk.Read(path) : null;
@@ -78,7 +94,13 @@ public static class FileTools
                 var ask = $"File: {path}\n\nRequest: {wanted}" + (old == null ? "" : $"\n\nCurrent content:\n{old}");
                 k.Show(new("notice", [new Notice($"Escrevendo {Path.GetFileName(path)}… vou pedir sua autorização quando terminar.")], null, 20));
                 var timer = System.Diagnostics.Stopwatch.StartNew();
-                var thought = await k.Cortex.Think(system, [("user", ask)], [], true, false, null, c, maxSteps: 0);
+                var related = e.TryGetProperty("related", out var list) && list.ValueKind == JsonValueKind.Array ? list.EnumerateArray().Take(4).Select(x => x.ToString()).ToList() : [];
+                foreach (var item in related)
+                {
+                    var other = disk.Resolve(item); var text = disk.Read(other);
+                    ask += $"\n\nRelated file, for reference only, do not repeat it: {other}\n{(text.Length > 12000 ? text[..12000] : text)}";
+                }
+                var thought = await Author(k, system, ask, c);
                 Log.Info($"code_write: {timer.ElapsedMilliseconds} ms com {thought.Provider}");
                 var cut = thought.Text.LastIndexOf(End, StringComparison.Ordinal);
                 if (cut < 0) return "NOT DONE. The code came out incomplete, so nothing was saved. Offer to do it in smaller parts.";

@@ -54,9 +54,9 @@ public sealed class CloudMind(Settings settings, Secrets secrets, Usage usage) :
     public Task<JsonElement> Chat(JsonArray messages, JsonArray? tools, bool deep, int maxTokens, JsonNode? schema, CancellationToken c) => Chat(Chosen, messages, tools, deep, maxTokens, schema, false, c);
     public Task<JsonElement> Must(JsonArray messages, JsonArray tools, bool deep, int maxTokens, CancellationToken c) => Chat(Chosen, messages, tools, deep, maxTokens, null, true, c);
 
-    async Task<JsonElement> Chat(Provider p, JsonArray messages, JsonArray? tools, bool deep, int maxTokens, JsonNode? schema, bool must, CancellationToken c)
+    async Task<JsonElement> Chat(Provider p, JsonArray messages, JsonArray? tools, bool deep, int maxTokens, JsonNode? schema, bool must, CancellationToken c, string? over = null)
     {
-        var model = Model(p); if (model.Length == 0) throw new InvalidOperationException($"No model is chosen for {p.Name}. Open settings, AI.");
+        var model = over ?? Model(p); if (model.Length == 0) throw new InvalidOperationException($"No model is chosen for {p.Name}. Open settings, AI.");
         // Services differ in which options they accept. What one refuses is left out from then on, for that model.
         for (int i = 0; ; i++)
         {
@@ -76,8 +76,19 @@ public sealed class CloudMind(Settings settings, Secrets secrets, Usage usage) :
             }
             var why = await r.Content.ReadAsStringAsync(c); var refused = (int)r.StatusCode is 400 or 422 && i < 4 ? new[] { "reasoning_effort", "response_format", "tool_choice", "max_tokens" }.FirstOrDefault(o => body.ContainsKey(o) && (why.Contains(o) || o == "response_format" && why.Contains("schema"))) : null;
             if (refused != null) { lock (_without) _without.Add($"{p.Id}/{model}/{refused}"); continue; }
-            if ((int)r.StatusCode is 429 or >= 500) _rest = DateTime.UtcNow.AddMinutes(2); throw new HttpRequestException(Explain(p, (int)r.StatusCode, why));
+            if (over == null && (int)r.StatusCode is 429 or >= 500) _rest = DateTime.UtcNow.AddMinutes(2); throw new HttpRequestException(Explain(p, (int)r.StatusCode, why));
         }
+    }
+
+    /// <summary>The model for writing code. Empty means the same one as for talking.</summary>
+    public string? CodeModel => (settings.Get("cloud.code." + Chosen.Id) is { Length: > 0 } m ? m : Chosen.Id == "gemini" ? "gemini-3.8-flash" : null) is { } x && x != Model(Chosen) ? x : null;
+
+    /// <summary>One long answer from the code model. Its limits don't put the talking model to rest.</summary>
+    public async Task<string> WriteCode(string system, string ask, string model, CancellationToken c)
+    {
+        var messages = new JsonArray { new JsonObject { ["role"] = "system", ["content"] = system }, new JsonObject { ["role"] = "user", ["content"] = ask } };
+        var d = await Chat(Chosen, messages, null, true, 18000, null, false, c, model);
+        return d.GetProperty("choices")[0].GetProperty("message").Str("content") ?? "";
     }
 
     /// <summary>What a refusal means in plain words. The service's own message is kept short, and a key never appears in it.</summary>

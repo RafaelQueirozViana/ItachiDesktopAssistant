@@ -45,15 +45,26 @@ public sealed class Host : IDisposable
 
         // What the settings window may read and change. Changes are the owner's; models can't reach these.
         k.On("settings", _ => Task.FromResult<object?>(k.Settings.All()));
-        k.On("settings.set", a => { var n = a.Str("key")!; k.Settings.Set(n, a.Str("value") ?? "", Origin.Owner); if (n == "eye") k.Pipe.Broadcast("eye", new { kind = a.Str("value") }); if (n.StartsWith("volume") || n == "mute") k.Pipe.Broadcast("volume", Volume()); k.Events.Publish("settings.changed", new { key = n }, Origin.Owner, "settings"); return Done; });
+        k.On("settings.set", a => { var n = a.Str("key")!; k.Settings.Set(n, a.Str("value") ?? "", Origin.Owner); if (n == "eye") k.Pipe.Broadcast("eye", new { kind = a.Str("value") }); if (n.StartsWith("volume") || n == "mute") k.Pipe.Broadcast("volume", Volume()); Apply(k, n); k.Events.Publish("settings.changed", new { key = n }, Origin.Owner, "settings"); return Done; });
         k.On("status", _ => Task.FromResult<object?>(Status())); k.On("history", a => Task.FromResult<object?>(k.Guardian.History((int)(a.Num("limit") ?? 60)))); k.On("events", a => Task.FromResult<object?>(k.Events.Recent(a.Str("prefix") ?? "", (int)(a.Num("limit") ?? 50))));
         k.On("grants", _ => Task.FromResult<object?>(k.Guardian.Grants())); k.On("grants.set", a => { k.Guardian.SetGrant(a.Str("capability")!, a.Str("scope") ?? "*", a.Str("mode")!, Origin.Owner, a.Num("hours") is { } h ? TimeSpan.FromHours(h) : null); return Done; });
         k.On("capabilities", _ => Task.FromResult<object?>(Capabilities.All.Values)); k.On("usage", _ => Task.FromResult<object?>(k.Usage.Month()));
         k.On("memory", a => { var q = a.Str("query"); var f = string.IsNullOrWhiteSpace(q) ? k.Memory.Entities().SelectMany(e => k.Memory.About(e.Id).Select(x => (Entity: e, Fact: x))).Take(400).ToList() : k.Memory.Search(q, 60); return Task.FromResult<object?>(f.Select(x => new { x.Fact.Id, entity = x.Entity.Name, x.Entity.Kind, x.Fact.Key, x.Fact.Value, x.Fact.Certainty, x.Fact.Source, x.Fact.Updated }).ToList()); });
         k.On("memory.correct", a => { var f = k.Db.Query("SELECT entity,key FROM facts WHERE id=$id", new { id = a.Str("id") }, r => (r.Str("entity"), r.Str("key"))).First(); k.Memory.Correct(f.Item1, f.Item2, a.Str("value")!); return Done; });
         k.On("memory.forget", a => { k.Memory.Forget(a.Str("id")!, Origin.Owner); return Done; });
-        k.On("secret.set", a => { var n = a.Str("name")!; if (n is not ("gemini" or "ai.openai" or "ai.anthropic" or "ai.openrouter" or "ai.groq" or "ai.custom" or "google.client" or "google.secret" or "github" or "cloud")) throw new ArgumentException("Unknown credential."); if (string.IsNullOrWhiteSpace(a.Str("value"))) k.Secrets.Remove(n); else k.Secrets.Set(n, a.Str("value")!.Trim()); k.Events.Publish("secret.changed", new { name = n }, Origin.Owner, "settings"); return Done; });
+        k.On("secret.set", a => { var n = a.Str("name")!; if (n is not ("gemini" or "ai.openai" or "ai.anthropic" or "ai.openrouter" or "ai.groq" or "ai.nvidia" or "ai.custom" or "google.client" or "google.secret" or "github" or "cloud")) throw new ArgumentException("Unknown credential."); if (string.IsNullOrWhiteSpace(a.Str("value"))) k.Secrets.Remove(n); else k.Secrets.Set(n, a.Str("value")!.Trim()); if (n == "ai.nvidia") k.Settings.Set("ai.nvidia", k.Secrets.Has(n) ? "true" : "false", Origin.Owner); k.Cloud.Reset(); k.Events.Publish("secret.changed", new { name = n }, Origin.Owner, "settings"); return Done; });
         k.On("secret.import", a => { var v = Environment.GetEnvironmentVariable(a.Str("variable")!, EnvironmentVariableTarget.User) ?? Environment.GetEnvironmentVariable(a.Str("variable")!); if (string.IsNullOrWhiteSpace(v)) throw new ArgumentException("That variable isn't set."); k.Secrets.Set(a.Str("name")!, v.Trim()); k.Events.Publish("secret.changed", new { name = a.Str("name") }, Origin.Owner, "settings"); return Done; });
+        // The models of each category, and the skills.
+        k.On("ai.roles", _ => Task.FromResult<object?>(new { roles = Enum.GetValues<Role>().Select(k.Cloud.Describe).ToList(), providers = Provider.All.Select(p => new { p.Id, p.Name, key = p.Id == "custom" || k.Secrets.Has(p.Secret) }).ToList() }));
+        k.On("ai.roles.set", a => { var key = Roles.Key(Roles.Parse(a.Str("role"))); var json = a.Str("config") ?? ""; k.Settings.Set(key, json.Length == 0 ? "" : Roles.Clean(json), Origin.Owner); Apply(k, key); k.Events.Publish("settings.changed", new { key }, Origin.Owner, "settings"); return Done; });
+        k.On("ai.roles.test", async a =>
+        {
+            var role = Roles.Parse(a.Str("role")); var w = System.Diagnostics.Stopwatch.StartNew(); k.Cloud.Reset();
+            try { var (text, model) = await k.Cloud.Write(role, "You are being tested.", "Reply with the single word OK.", 1000, _stop.Token); return new { model, ms = w.ElapsedMilliseconds, answered = text.Trim().Length > 0 }; }
+            catch (HttpRequestException e) { throw new InvalidOperationException(e.Message); }
+        });
+        k.On("skills", _ => Task.FromResult<object?>(Skills.List(k)));
+        k.On("skills.set", a => { Skills.Set(k, a.Str("name") ?? "", a.Str("on") == "true"); k.Events.Publish("settings.changed", new { key = Skills.Setting }, Origin.Owner, "settings"); return Done; });
         // Which AI thinks, and the pieces that work without the internet.
         k.On("ai", _ => Task.FromResult<object?>(new { chosen = k.Cloud.Chosen.Id, on = k.Settings.Flag("mind.cloud"), ready = k.Cortex.Available(), local = k.Local.Available, loaded = k.Local.Running, voice = k.Secrets.Has("gemini") ? "gemini" : "local", providers = Provider.All.Select(p => new { p.Id, p.Name, p.KeyPage, p.Cost, key = k.Secrets.Has(p.Secret), model = k.Cloud.Model(p), ready = k.Cloud.Ready(p) }) }));
         k.On("ai.models", async a => await k.Cloud.Models(a.Str("id") ?? "", _stop.Token)); k.On("ai.try", async a => await k.Cloud.Try(a.Str("id") ?? "", _stop.Token));
@@ -75,6 +86,13 @@ public sealed class Host : IDisposable
         k.On("workflows", _ => Task.FromResult<object?>(k.Workflows.All())); k.On("workflows.forget", a => Task.FromResult<object?>(new { ok = k.Workflows.Forget(a.Str("name")!) }));
         k.On("phone.pair", a => Task.FromResult<object?>(k.Connectors.Get<Phone>().Pair(a.Str("url") ?? ""))); k.On("phone.unpair", async _ => { await k.Connectors.Get<Phone>().Unpair(_stop.Token); return new { ok = true }; });
         k.On("cut.silence", async a => { var f = a.Str("file")!; return await k.Guardian.Run(new("media.process", new { file = f }, Origin.Owner, "command", "Remove silence"), $"Remove silence from a copy of {Path.GetFileName(f)}", c => Media.CutSilence(f, pause: a.Num("pause") ?? .7, c: c)); });
+    }
+
+    /// <summary>A change takes effect now, not at the next start.</summary>
+    static void Apply(Kernel k, string key)
+    {
+        if (key.StartsWith("cloud.") || key.StartsWith("ai.") || key == "gemini.model") k.Cloud.Reset();
+        if (key is "mind.path" or "mind.size" or "mind.context" or "profile") k.Local.Reload();
     }
 
     static Task<object?> Done => Task.FromResult<object?>(new { ok = true });

@@ -116,7 +116,7 @@ public sealed partial class Cortex(IEnumerable<IMind> minds, Settings settings, 
     [System.Text.RegularExpressions.GeneratedRegex(@"<\|?/?tool_(call|response)\|?>.*?(<\|?/?tool_(call|response)\|?>|$)|\bcall:\w+\{[^}]*\}", System.Text.RegularExpressions.RegexOptions.Singleline)] private static partial System.Text.RegularExpressions.Regex Leak();
     static string Cut(string s, int n) => s.Length <= n ? s : s[..n] + " …(shortened)";
 
-    public async Task<Thought> Think(string system, IEnumerable<(string Role, string Text)> talk, IReadOnlyList<Tool> tools, bool deep, bool privateOnly, Action<string>? step, CancellationToken c, int maxSteps = 10, Func<string, bool>? taints = null, bool must = false)
+    public async Task<Thought> Think(string system, IEnumerable<(string Role, string Text)> talk, IReadOnlyList<Tool> tools, bool deep, bool privateOnly, Action<string>? step, CancellationToken c, int maxSteps = 10, Func<string, bool>? taints = null, bool must = false, Role? role = null)
     {
         var w = Stopwatch.StartNew(); Exception? last = null;
         foreach (var m in Order(privateOnly))
@@ -129,7 +129,10 @@ public sealed partial class Cortex(IEnumerable<IMind> minds, Settings settings, 
                 while (true)
                 {
                     c.ThrowIfCancellationRequested();
-                    var d = must && steps == 0 ? await m.Must(msgs, specs, deep, deep ? 3000 : 900, c) : await m.Chat(msgs, steps < maxSteps ? specs : null, deep, deep ? 3000 : 900, null, c); var msg = d.GetProperty("choices")[0].GetProperty("message"); if (m.Id == "local") usage.Add("local", (long)(d.GetProperty("usage").Num("prompt_tokens") ?? 0), (long)(d.GetProperty("usage").Num("completion_tokens") ?? 0));
+                    var forced = must && steps == 0; var offered = forced || steps < maxSteps ? specs : null;
+                    var d = m is CloudMind cloud ? await cloud.Chat(role ?? (deep ? Role.Smart : Role.Fast), privateOnly, msgs, offered, deep, deep ? 3000 : 900, null, forced, c)
+                        : forced ? await m.Must(msgs, specs, deep, deep ? 3000 : 900, c) : await m.Chat(msgs, offered, deep, deep ? 3000 : 900, null, c);
+                    var msg = d.GetProperty("choices")[0].GetProperty("message"); if (m.Id == "local") usage.Add("local", (long)(d.GetProperty("usage").Num("prompt_tokens") ?? 0), (long)(d.GetProperty("usage").Num("completion_tokens") ?? 0));
                     if (!msg.TryGetProperty("tool_calls", out var calls) || calls.ValueKind != JsonValueKind.Array || calls.GetArrayLength() == 0)
                     {
                         // Now and then a small model writes its tool call out as words. Nobody should ever see or hear that.
@@ -172,7 +175,8 @@ public sealed partial class Cortex(IEnumerable<IMind> minds, Settings settings, 
             try
             {
                 var msgs = new JsonArray { new JsonObject { ["role"] = "system", ["content"] = system }, new JsonObject { ["role"] = "user", ["content"] = text } };
-                var d = await m.Chat(msgs, null, hard, hard ? 6500 : 2600, JsonSerializer.SerializeToNode(schema, Json.Options), c); if (m.Id == "local") usage.Add("local", (long)(d.GetProperty("usage").Num("prompt_tokens") ?? 0), (long)(d.GetProperty("usage").Num("completion_tokens") ?? 0));
+                var shape = JsonSerializer.SerializeToNode(schema, Json.Options);
+                var d = m is CloudMind cloud ? await cloud.Chat(deep ? Role.Smart : Role.Fast, privateOnly, msgs, null, hard, hard ? 6500 : 2600, shape, false, c) : await m.Chat(msgs, null, hard, hard ? 6500 : 2600, shape, c); if (m.Id == "local") usage.Add("local", (long)(d.GetProperty("usage").Num("prompt_tokens") ?? 0), (long)(d.GetProperty("usage").Num("completion_tokens") ?? 0));
                 var s = d.GetProperty("choices")[0].GetProperty("message").Str("content") ?? ""; int a = s.IndexOfAny(['{', '[']), b = s.LastIndexOfAny(['}', ']']); if (a < 0 || b <= a) throw new InvalidDataException("My thinking ran out of room before the answer. Try a narrower question."); return Json.Read<JsonElement>(s[a..(b + 1)]);
             }
             catch (OperationCanceledException) when (c.IsCancellationRequested) { throw; }

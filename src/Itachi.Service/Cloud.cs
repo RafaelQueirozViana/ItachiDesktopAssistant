@@ -18,6 +18,7 @@ public sealed record Provider(string Id, string Name, string Base, string KeyPag
         new("anthropic", "Anthropic (Claude)", "https://api.anthropic.com/v1", "https://platform.claude.com/settings/keys", "Paid by use, on your own account. A Claude subscription doesn't include it."),
         new("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "https://openrouter.ai/settings/keys", "One key for many models. Models ending in “:free” cost nothing; the rest are paid."),
         new("groq", "Groq", "https://api.groq.com/openai/v1", "https://console.groq.com/keys", "Very fast. Has a free tier with limits."),
+        new("nvidia", "NVIDIA NIM", "https://integrate.api.nvidia.com/v1", "https://build.nvidia.com/settings/api-keys", "Has free trial access with rate limits, under NVIDIA's terms."),
         new("custom", "Another address", "", "", "Any service that speaks the OpenAI format, such as Ollama or LM Studio on this PC."),
     ];
     public static Provider? Of(string? id) => All.FirstOrDefault(p => p.Id == id);
@@ -28,20 +29,48 @@ public sealed record Provider(string Id, string Name, string Base, string KeyPag
 /// <summary>The online AI the owner chose, used only with their key and only while they allow cloud thinking.</summary>
 public sealed class CloudMind(Settings settings, Secrets secrets, Usage usage) : IMind
 {
-    readonly HttpClient _http = new(new SocketsHttpHandler { AllowAutoRedirect = false, PooledConnectionLifetime = TimeSpan.FromMinutes(5) }) { Timeout = TimeSpan.FromMinutes(2) }; DateTime _rest; readonly HashSet<string> _without = [];
+    readonly HttpClient _http = new(new SocketsHttpHandler { AllowAutoRedirect = false, PooledConnectionLifetime = TimeSpan.FromMinutes(5) }) { Timeout = Timeout.InfiniteTimeSpan };
+    readonly HashSet<string> _without = [];
+    /// <summary>Services and models left alone for a while after failing.</summary>
+    readonly Dictionary<string, DateTime> _cool = [];
+    /// <summary>Something the owner should know, such as a switch to a backup model.</summary>
+    public event Action<string>? Notice;
     public Provider Chosen => Provider.Of(settings.Get("cloud.provider", "gemini")) ?? Provider.All[0];
     public string Id => Chosen.Id;
     string Base(Provider p) => (p.Id == "custom" ? settings.Get("cloud.url", "") : p.Base).TrimEnd('/');
     /// <summary>A server on this very PC sends nothing anywhere.</summary>
     static bool Here(string url) => Uri.TryCreate(url, UriKind.Absolute, out var u) && u.IsLoopback;
-    /// <summary>Whether words may leave this PC for a service the owner hasn't trusted with private things.</summary>
-    public static bool Away(Settings s) => s.Flag("mind.cloud") && !s.Flag("cloud.private") && !(s.Get("cloud.provider", "gemini") == "custom" && Here(s.Get("cloud.url", "")));
+    static bool Local(Settings s, string provider) => provider == "custom" && Here(s.Get("cloud.url", ""));
+    /// <summary>Whether words may leave this PC for a service the owner hasn't trusted with private things. Any category that reaches outside counts.</summary>
+    public static bool Away(Settings s) => s.Flag("mind.cloud") && !s.Flag("cloud.private") &&
+        (!Local(s, s.Get("cloud.provider", "gemini")) || Enum.GetValues<Role>().Any(r => Roles.Load(s, r).Targets.Any(t => !Local(s, t.Provider))));
     /// <summary>May it see mail, chats and memory? Only if it runs on this PC, or the owner said so in settings.</summary>
-    public bool Private => settings.Flag("cloud.private") || Chosen.Id == "custom" && Here(Base(Chosen));
+    public bool Private => settings.Flag("cloud.private") || Local(settings, Chosen.Id);
     public string Model(Provider p) => settings.Get("cloud.model." + p.Id) is { Length: > 0 } m ? m : p.Id == "gemini" ? settings.Get("gemini.model", "gemini-flash-latest") : "";
     public bool Ready(Provider p) => Base(p).Length > 0 && (p.Id == "custom" || secrets.Has(p.Secret)) && Model(p).Length > 0;
     long Today => Provider.All.Sum(p => usage.Requests(p.Id));
-    public bool Available => settings.Flag("mind.cloud") && Ready(Chosen) && DateTime.UtcNow > _rest && Today < settings.Number("cloud.day", settings.Number("gemini.day", 200));
+    double Most => settings.Number("cloud.day", settings.Number("gemini.day", 200));
+    bool Usable(ModelRef t) => Provider.Of(t.Provider) is { } p && Base(p).Length > 0 && (p.Id == "custom" || secrets.Has(p.Secret)) && t.Model.Length > 0;
+    TimeSpan Resting(ModelRef t)
+    {
+        lock (_cool)
+        {
+            var until = new[] { t.Provider, t.Provider + "/" + t.Model }.Select(k => _cool.GetValueOrDefault(k)).Max();
+            return until > DateTime.UtcNow ? until - DateTime.UtcNow : TimeSpan.Zero;
+        }
+    }
+    void Rest(string what, TimeSpan time) { lock (_cool) _cool[what] = DateTime.UtcNow + time; }
+    /// <summary>Forgets earlier failures, so that a new key or model is tried at once.</summary>
+    public void Reset() { lock (_cool) _cool.Clear(); lock (_without) _without.Clear(); }
+
+    public bool Available => settings.Flag("mind.cloud") && Today < Most && Enum.GetValues<Role>().Any(r => Roles.Load(settings, r).Targets.Any(t => Usable(t) && Resting(t) == TimeSpan.Zero));
+
+    /// <summary>What the settings window shows about one category.</summary>
+    public object Describe(Role role)
+    {
+        var c = Roles.Load(settings, role);
+        return new { role = Roles.Name(role), saved = settings.Get(Roles.Key(role)) is { Length: > 0 }, config = c, state = c.Targets.Select(t => new { ready = Usable(t), resting = (int)Resting(t).TotalSeconds, vision = Roles.Sees(t) }) };
+    }
 
     HttpRequestMessage Ask(Provider p, HttpMethod m, string path)
     {
@@ -51,44 +80,112 @@ public sealed class CloudMind(Settings settings, Secrets secrets, Usage usage) :
         return q;
     }
 
-    public Task<JsonElement> Chat(JsonArray messages, JsonArray? tools, bool deep, int maxTokens, JsonNode? schema, CancellationToken c) => Chat(Chosen, messages, tools, deep, maxTokens, schema, false, c);
-    public Task<JsonElement> Must(JsonArray messages, JsonArray tools, bool deep, int maxTokens, CancellationToken c) => Chat(Chosen, messages, tools, deep, maxTokens, null, true, c);
+    public Task<JsonElement> Chat(JsonArray messages, JsonArray? tools, bool deep, int maxTokens, JsonNode? schema, CancellationToken c) => Chat(deep ? Role.Smart : Role.Fast, false, messages, tools, deep, maxTokens, schema, false, c);
+    public Task<JsonElement> Must(JsonArray messages, JsonArray tools, bool deep, int maxTokens, CancellationToken c) => Chat(deep ? Role.Smart : Role.Fast, false, messages, tools, deep, maxTokens, null, true, c);
 
-    async Task<JsonElement> Chat(Provider p, JsonArray messages, JsonArray? tools, bool deep, int maxTokens, JsonNode? schema, bool must, CancellationToken c, string? over = null)
+    static bool HasImage(JsonArray messages) => messages.Any(m => m?["content"] is JsonArray parts && parts.Any(p => p?["type"]?.GetValue<string>() == "image_url"));
+    static TimeSpan Patience(Role r) => TimeSpan.FromSeconds(r switch { Role.Fast => 60, Role.Vision => 90, Role.Coder => 240, _ => 180 });
+
+    /// <summary>A failure another model might not have.</summary>
+    sealed class Refused(string why, int code, TimeSpan? after = null) : HttpRequestException(why) { public int Code => code; public TimeSpan? After => after; }
+
+    /// <summary>
+    /// Asks the category's models in order. The same conversation, tool results included, goes to the next one,
+    /// so a switch in the middle of a task loses nothing and repeats no action.
+    /// </summary>
+    public async Task<JsonElement> Chat(Role role, bool privateOnly, JsonArray messages, JsonArray? tools, bool deep, int maxTokens, JsonNode? schema, bool must, CancellationToken c)
     {
-        var model = over ?? Model(p); if (model.Length == 0) throw new InvalidOperationException($"No model is chosen for {p.Name}. Open settings, AI.");
+        var config = Roles.Load(settings, role); var image = HasImage(messages); var name = Roles.Name(role).ToUpperInvariant();
+        var fit = config.Targets.Where(t => Usable(t) && (!privateOnly || settings.Flag("cloud.private") || Local(settings, t.Provider)) && (!image || Roles.Sees(t))).ToList();
+        var now = fit.Where(t => Resting(t) == TimeSpan.Zero).ToList();
+        if (now.Count == 0) throw new InvalidOperationException(fit.Count > 0 ? $"Every model for {name} is resting after failing. Try again in {(int)fit.Min(Resting).TotalSeconds + 1} seconds."
+            : $"No model is ready for {name}{(image ? " that can see images" : "")}. Open settings, Models.");
+        Exception? last = null;
+        for (var i = 0; i < now.Count; i++)
+        {
+            var t = now[i]; var p = Provider.Of(t.Provider)!;
+            if (Today >= Most) throw new InvalidOperationException("The daily limit of online AI requests is reached. You can raise it in settings, AI.");
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(c); limit.CancelAfter(Patience(role));
+            try
+            {
+                var d = await One(p, t.Model, config, messages, tools, deep, maxTokens, schema, must, limit.Token);
+                if (i > 0) Notice?.Invoke($"{name}: agora usando {p.Name}, {t.Model}.");
+                return d;
+            }
+            catch (OperationCanceledException) when (c.IsCancellationRequested) { throw; }
+            catch (Exception e) when (e is HttpRequestException or OperationCanceledException or IOException or JsonException or ArgumentException)
+            {
+                var why = e is OperationCanceledException ? $"{p.Name} didn't answer in time." : e.Message;
+                var code = (e as Refused)?.Code ?? 0;
+                // A refused key or an empty account concerns the whole service; a limit or an outage, this model.
+                if (code is 401 or 402 or 403) Rest(t.Provider, TimeSpan.FromMinutes(5));
+                else if (code is not (400 or 413 or 422)) Rest(t.Provider + "/" + t.Model, (e as Refused)?.After ?? (code == 404 ? TimeSpan.FromMinutes(10) : code == 429 ? TimeSpan.FromSeconds(90) : TimeSpan.FromSeconds(30)));
+                last = e as HttpRequestException ?? new HttpRequestException(why);
+                Log.Info($"{name} {t.Provider}/{t.Model} failed: {why}");
+                if (i + 1 < now.Count) Notice?.Invoke($"{name}: {t.Model} falhou ({why}) Tentando {now[i + 1].Model}.");
+            }
+        }
+        throw new HttpRequestException(last!.Message, last);
+    }
+
+    /// <summary>The request for one model. Separate, so that what is sent can be checked without sending it.</summary>
+    public static JsonObject Body(string provider, string model, RoleConfig config, JsonArray messages, JsonArray? tools, bool deep, int maxTokens, JsonNode? schema, bool must, Func<string, bool> has)
+    {
+        var msgs = (JsonArray)messages.DeepClone();
+        if (config.Prompt.Length > 0 && msgs.Count > 0 && msgs[0]?["role"]?.GetValue<string>() == "system") msgs[0]!["content"] = msgs[0]!["content"]!.GetValue<string>() + "\n\n" + config.Prompt;
+        // Gemini signs its tool calls. Other services may refuse the extra field.
+        if (provider != "gemini") foreach (var m in msgs) if (m?["tool_calls"] is JsonArray calls) foreach (var call in calls) (call as JsonObject)?.Remove("extra_content");
+        var legacy = maxTokens + (deep ? 6000 : 1500);
+        var most = config.MaxTokens is { } set ? (schema != null ? Math.Max(set, legacy) : set) : legacy;
+        var body = new JsonObject { ["model"] = model, ["messages"] = msgs, [has("max_tokens") && provider != "openai" ? "max_tokens" : "max_completion_tokens"] = most };
+        if (config.Temperature is { } temperature && has("temperature")) body["temperature"] = temperature;
+        if (config.TopP is { } top && has("top_p")) body["top_p"] = top;
+        if (provider != "anthropic" && has("reasoning_effort")) body["reasoning_effort"] = config.Reasoning.Length > 0 ? config.Reasoning : deep ? "high" : "low";
+        if (provider == "nvidia") body["stream"] = false;
+        if (tools is { Count: > 0 }) { body["tools"] = tools.DeepClone(); if (must && has("tool_choice")) body["tool_choice"] = "required"; }
+        if (schema != null)
+        {
+            if (provider != "anthropic" && has("response_format")) body["response_format"] = new JsonObject { ["type"] = "json_schema", ["json_schema"] = new JsonObject { ["name"] = "answer", ["schema"] = schema.DeepClone() } };
+            else msgs[0]!["content"] = msgs[0]!["content"]!.GetValue<string>() + "\n\nAnswer only with one JSON object that fits this schema, and nothing else:\n" + schema.ToJsonString();
+        }
+        return body;
+    }
+
+    async Task<JsonElement> One(Provider p, string model, RoleConfig config, JsonArray messages, JsonArray? tools, bool deep, int maxTokens, JsonNode? schema, bool must, CancellationToken c)
+    {
+        var signed = false;
         // Services differ in which options they accept. What one refuses is left out from then on, for that model.
         for (int i = 0; ; i++)
         {
             bool Has(string o) { lock (_without) return !_without.Contains($"{p.Id}/{model}/{o}"); }
-            var msgs = (JsonArray)messages.DeepClone(); var body = new JsonObject { ["model"] = model, ["messages"] = msgs, [Has("max_tokens") && p.Id != "openai" ? "max_tokens" : "max_completion_tokens"] = maxTokens + (deep ? 6000 : 1500) };
-            if (p.Id != "anthropic" && Has("reasoning_effort")) body["reasoning_effort"] = deep ? "high" : "low"; if (tools is { Count: > 0 }) body["tools"] = tools.DeepClone(); if (must && Has("tool_choice")) body["tool_choice"] = "required";
-            if (schema != null)
-            {
-                if (p.Id != "anthropic" && Has("response_format")) body["response_format"] = new JsonObject { ["type"] = "json_schema", ["json_schema"] = new JsonObject { ["name"] = "answer", ["schema"] = schema.DeepClone() } };
-                else msgs[0]!["content"] = msgs[0]!["content"]!.GetValue<string>() + "\n\nAnswer only with one JSON object that fits this schema, and nothing else:\n" + schema.ToJsonString();
-            }
+            var body = Body(p.Id, model, config, messages, tools, deep, maxTokens, schema, must, Has);
+            if (signed) foreach (var m in (JsonArray)body["messages"]!) if (m?["tool_calls"] is JsonArray { Count: > 0 } calls && calls[0] is JsonObject first && first["extra_content"] == null)
+                first["extra_content"] = new JsonObject { ["google"] = new JsonObject { ["thought_signature"] = "skip_thought_signature_validator" } };
             using var q = Ask(p, HttpMethod.Post, "/chat/completions"); q.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"); using var r = await _http.SendAsync(q, c);
-            if (r.IsSuccessStatusCode)
+            var code = (int)r.StatusCode;
+            if (r.IsSuccessStatusCode && code != 202)
             {
-                var d = await r.Content.ReadFromJsonAsync<JsonElement>(c); if (!d.TryGetProperty("choices", out var ch) || ch.ValueKind != JsonValueKind.Array || ch.GetArrayLength() == 0) throw new HttpRequestException($"{p.Name} sent no answer."); var u = d.TryGetProperty("usage", out var x) ? x : default;
+                var d = await r.Content.ReadFromJsonAsync<JsonElement>(c); if (!d.TryGetProperty("choices", out var ch) || ch.ValueKind != JsonValueKind.Array || ch.GetArrayLength() == 0) throw new Refused($"{p.Name} sent no answer.", 0);
+                var u = d.TryGetProperty("usage", out var x) && x.ValueKind == JsonValueKind.Object ? x : default;
                 usage.Add(p.Id, (long)(u.Num("prompt_tokens") ?? 0), (long)(u.Num("completion_tokens") ?? 0)); return d;
             }
-            var why = await r.Content.ReadAsStringAsync(c); var refused = (int)r.StatusCode is 400 or 422 && i < 4 ? new[] { "reasoning_effort", "response_format", "tool_choice", "max_tokens" }.FirstOrDefault(o => body.ContainsKey(o) && (why.Contains(o) || o == "response_format" && why.Contains("schema"))) : null;
+            if (code == 202) throw new Refused($"{p.Name} is too busy and queued the request.", code);
+            var why = await r.Content.ReadAsStringAsync(c);
+            if (code == 400 && p.Id == "gemini" && !signed && why.Contains("thought_signature")) { signed = true; continue; }
+            var refused = code is 400 or 422 && i < 6 ? new[] { "reasoning_effort", "response_format", "tool_choice", "max_tokens", "temperature", "top_p" }.FirstOrDefault(o => body.ContainsKey(o) && (why.Contains(o) || o == "response_format" && why.Contains("schema"))) : null;
             if (refused != null) { lock (_without) _without.Add($"{p.Id}/{model}/{refused}"); continue; }
-            if (over == null && (int)r.StatusCode is 429 or >= 500) _rest = DateTime.UtcNow.AddMinutes(2); throw new HttpRequestException(Explain(p, (int)r.StatusCode, why));
+            throw new Refused(Explain(p, code, why), code, r.Headers.RetryAfter?.Delta);
         }
     }
 
-    /// <summary>The model for writing code. Empty means the same one as for talking.</summary>
-    public string? CodeModel => (settings.Get("cloud.code." + Chosen.Id) is { Length: > 0 } m ? m : Chosen.Id == "gemini" ? "gemini-3.8-flash" : null) is { } x && x != Model(Chosen) ? x : null;
-
-    /// <summary>One long answer from the code model. Its limits don't put the talking model to rest.</summary>
-    public async Task<string> WriteCode(string system, string ask, string model, CancellationToken c)
+    /// <summary>One answer without tools, for writing code or looking at a picture.</summary>
+    public async Task<(string Text, string Model)> Write(Role role, string system, JsonNode ask, int maxTokens, CancellationToken c)
     {
         var messages = new JsonArray { new JsonObject { ["role"] = "system", ["content"] = system }, new JsonObject { ["role"] = "user", ["content"] = ask } };
-        var d = await Chat(Chosen, messages, null, true, 18000, null, false, c, model);
-        return d.GetProperty("choices")[0].GetProperty("message").Str("content") ?? "";
+        var d = await Chat(role, false, messages, null, true, maxTokens, null, false, c);
+        var choice = d.GetProperty("choices")[0];
+        if (choice.Str("finish_reason") == "length") Log.Info($"{Roles.Name(role)}: the answer was cut off at the token limit");
+        return (choice.GetProperty("message").Str("content") ?? "", d.Str("model") ?? Roles.Name(role));
     }
 
     /// <summary>What a refusal means in plain words. The service's own message is kept short, and a key never appears in it.</summary>
@@ -121,9 +218,10 @@ public sealed class CloudMind(Settings settings, Secrets secrets, Usage usage) :
         var d = JsonDocument.Parse(json).RootElement; if (d.ValueKind != JsonValueKind.Object || !d.TryGetProperty("data", out var list) || list.ValueKind != JsonValueKind.Array) throw new JsonException("no list");
         var of = list.EnumerateArray().Where(m => m.Str("id") is { Length: > 0 }).ToList(); if (provider is "openai" or "groq") of = [.. of.OrderByDescending(m => m.Num("created") ?? 0)];
         if (provider == "openrouter") of = [.. of.Where(m => m.TryGetProperty("supported_parameters", out var s) && s.ValueKind == JsonValueKind.Array && s.EnumerateArray().Any(x => x.ToString() == "tools"))]; // without tools it can't act
-        var ids = of.Select(m => m.Str("id")!).Select(i => i.StartsWith("models/") ? i[7..] : i).Where(i => provider == "custom" || !Regex.IsMatch(i, "embed|whisper|tts|audio|image|imagen|veo|lyria|dall-e|moderation|realtime|transcri|-live|guard|sora|babbage|davinci|-search|computer-use|robotics|aqa", RegexOptions.IgnoreCase)).Distinct().ToList();
+        var drop = provider == "nvidia" ? "embed|rerank|whisper|tts|guard|parakeet|riva" : "embed|whisper|tts|audio|image|imagen|veo|lyria|dall-e|moderation|realtime|transcri|-live|guard|sora|babbage|davinci|-search|computer-use|robotics|aqa";
+        var ids = of.Select(m => m.Str("id")!).Select(i => i.StartsWith("models/") ? i[7..] : i).Where(i => provider == "custom" || !Regex.IsMatch(i, drop, RegexOptions.IgnoreCase)).Distinct().ToList();
         string? First(string like) => ids.FirstOrDefault(i => Regex.IsMatch(i, like, RegexOptions.IgnoreCase));
-        return (ids, provider switch { "gemini" => First("^gemini-flash-latest$") ?? First("flash"), "openai" => First(@"^gpt-[\d.]+-mini$") ?? First(@"^gpt-\d"), "anthropic" => First("sonnet") ?? First("claude"), "openrouter" => First(":free$"), "groq" => First("gpt-oss-120b") ?? First("llama.*70b"), _ => null } ?? ids.FirstOrDefault());
+        return (ids, provider switch { "gemini" => First("^gemini-flash-latest$") ?? First("flash"), "openai" => First(@"^gpt-[\d.]+-mini$") ?? First(@"^gpt-\d"), "anthropic" => First("sonnet") ?? First("claude"), "openrouter" => First(":free$"), "groq" => First("gpt-oss-120b") ?? First("llama.*70b"), "nvidia" => First("nemotron-3\\.5-super-vl") ?? First("nemotron"), _ => null } ?? ids.FirstOrDefault());
     }
 
     /// <summary>One real question to the chosen model, with a tool, because a model that can't use tools can't do anything here.</summary>
@@ -132,7 +230,7 @@ public sealed class CloudMind(Settings settings, Secrets secrets, Usage usage) :
         var p = Provider.Of(id) ?? throw new ArgumentException("Unknown AI service."); if (!Ready(p)) throw new ArgumentException("Add the key and choose a model first."); var w = System.Diagnostics.Stopwatch.StartNew(); using var t = CancellationTokenSource.CreateLinkedTokenSource(c); t.CancelAfter(45000);
         var tools = new JsonArray(new JsonObject { ["type"] = "function", ["function"] = new JsonObject { ["name"] = "ready", ["description"] = "Reports that you can use tools.", ["parameters"] = new JsonObject { ["type"] = "object", ["properties"] = new JsonObject { ["word"] = new JsonObject { ["type"] = "string" } }, ["required"] = new JsonArray("word") } } });
         var talk = new JsonArray(new JsonObject { ["role"] = "system", ["content"] = "You are being tested." }, new JsonObject { ["role"] = "user", ["content"] = "Call the tool “ready” with the word “hello”." });
-        try { var d = await Chat(p, talk, tools, false, 300, null, false, t.Token); var msg = d.GetProperty("choices")[0].GetProperty("message"); _rest = default; return new { ms = w.ElapsedMilliseconds, tools = msg.TryGetProperty("tool_calls", out var k) && k.ValueKind == JsonValueKind.Array && k.GetArrayLength() > 0, model = Model(p) }; }
+        try { var d = await One(p, Model(p), new(), talk, tools, false, 300, null, false, t.Token); var msg = d.GetProperty("choices")[0].GetProperty("message"); Reset(); return new { ms = w.ElapsedMilliseconds, tools = msg.TryGetProperty("tool_calls", out var k) && k.ValueKind == JsonValueKind.Array && k.GetArrayLength() > 0, model = Model(p) }; }
         catch (OperationCanceledException) when (!c.IsCancellationRequested) { throw new InvalidOperationException($"{p.Name} didn't answer in time."); }
         catch (HttpRequestException e) { throw new InvalidOperationException(e.Message); }
     }

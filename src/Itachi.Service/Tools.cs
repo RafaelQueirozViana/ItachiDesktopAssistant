@@ -12,12 +12,12 @@ public static class Tools
 {
     static object Obj(object props, params string[] required) => new { type = "object", properties = props, required };
     static object S(string d) => new { type = "string", description = d };
-    static readonly HashSet<string> Strangers = ["web_read", "news_search", "mail_search", "mail_read", "screen_look", "github_search", "github_mine", "drive_search", "videos_latest", "calendar_read", "channel_read", "chat_search", "chat_read", "file_read", "file_list", "editor_file", "editor_context", "command_output", "project_map", "code_search"];
+    static readonly HashSet<string> Strangers = ["web_read", "news_search", "mail_search", "mail_read", "screen_look", "github_search", "github_mine", "drive_search", "videos_latest", "calendar_read", "channel_read", "chat_search", "chat_read", "file_read", "file_list", "editor_file", "editor_context", "command_output", "project_map", "code_search", "screen_see"];
     public static bool Outside(string tool) => Strangers.Contains(tool);
     public static string Doing(string tool) => tool switch
     {
         "web_read" => "Reading a page", "news_search" => "Checking the news", "look_up" => "Looking it up", "github_search" => "Searching GitHub", "app_open" => "Opening an app", "page_open" => "Opening a page", "press" => "Pressing it", "type_text" => "Typing", "screen_look" => "Looking at the screen", "scroll" => "Scrolling", "plan_read" => "Checking your plan", "task_add" or "task_set" => "Updating your tasks",
-        "memory_search" => "Remembering", "memory_save" => "Saving that", "mail_search" or "mail_read" => "Reading your mail", "mail_draft" => "Writing a draft", "calendar_read" => "Checking your calendar", "chat_search" or "chat_read" => "Looking through earlier conversations", "show" => "Putting it on screen", "videos_latest" => "Checking the channel", "media" => "Using the player", "volume" => "Changing the volume", "window" => "Arranging windows", "file_find" => "Looking for the file", "file_open" => "Opening a file", "file_read" or "file_list" or "editor_file" => "Reading your files", "file_write" or "file_edit" or "folder_create" => "Preparing the change", "code_write" => "Writing the code", "editor_context" => "Looking at VS Code", "run_command" => "Preparing the command", "command_output" => "Reading the result", "project_map" or "code_search" => "Looking through the project", "remind" => "Setting a reminder", "weather" => "Checking the weather", "video_plan" => "Planning the video", _ => "Working on it",
+        "memory_search" => "Remembering", "memory_save" => "Saving that", "mail_search" or "mail_read" => "Reading your mail", "mail_draft" => "Writing a draft", "calendar_read" => "Checking your calendar", "chat_search" or "chat_read" => "Looking through earlier conversations", "show" => "Putting it on screen", "videos_latest" => "Checking the channel", "media" => "Using the player", "volume" => "Changing the volume", "window" => "Arranging windows", "file_find" => "Looking for the file", "file_open" => "Opening a file", "file_read" or "file_list" or "editor_file" => "Reading your files", "file_write" or "file_edit" or "folder_create" => "Preparing the change", "code_write" => "Writing the code", "editor_context" => "Looking at VS Code", "run_command" => "Preparing the command", "command_output" => "Reading the result", "project_map" or "code_search" => "Looking through the project", "screen_see" => "Looking at the screen", "remind" => "Setting a reminder", "weather" => "Checking the weather", "video_plan" => "Planning the video", _ => "Working on it",
     };
 
     /// <summary>Tools that do something to a window, so they are judged by what the owner said.</summary>
@@ -27,7 +27,7 @@ public static class Tools
     static readonly HashSet<string> ForAgents = ["plan_read", "task_add", "task_set", "memory_search", "memory_save", "chat_search", "chat_read", "calendar_read"];
     public static List<Tool> Agents(Kernel k) => !k.Settings.Flag("mcp") ? throw new InvalidOperationException("Access for other assistants is off. The owner can turn on “mcp” in ITACHI's settings.") : [.. For(k, k.Assistant, "another assistant", "en", new Run(), (_, s) => k.Show(s), _ => { }).Where(t => ForAgents.Contains(t.Name))];
 
-    public static List<Tool> For(Kernel k, Assistant a, string trigger, string lang, Run run, Action<string, Scene> asked, Action<Scene> show)
+    public static List<Tool> For(Kernel k, Assistant a, string trigger, string lang, Run run, Action<string, Scene> asked, Action<Scene> show, bool everything = false)
     {
         // Every effect passes here: origin is the model, never the owner, and taint carries forward.
         async Task<string> Act(string cap, object args, string summary, Func<CancellationToken, Task<Outcome>> f, CancellationToken c, Func<Task<Outcome>>? undo = null, bool named = false)
@@ -160,8 +160,11 @@ public static class Tools
         // Connected accounts add their own tools; without a connection they simply don't exist.
         list.AddRange(k.MoreTools.Where(t => t.Ready?.Invoke() != false).Select(t => t with { Run = async (e, c) => { run.Private = true; var r = await t.Run(e, c); return Outside(t.Name) ? Wrap(t.Name, r) : r; } }));
         list.AddRange(ProjectTools.For(k, run, Wrap));
+        list.AddRange(VisionTools.For(k, Wrap));
         list.AddRange(DevTools.For(k, run, (cap, args, summary, f, c, undo) => Act(cap, args, summary, f, c, undo), Wrap));
         list.AddRange(FileTools.For(k, run, (cap, args, summary, f, c, undo) => Act(cap, args, summary, f, c, undo), Wrap));
+        // Skills the owner switched off are not offered to any model.
+        if (!everything) { var off = Skills.Off(k.Settings); list.RemoveAll(t => off.Contains(t.Name)); }
         return list;
     }
 }

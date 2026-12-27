@@ -28,21 +28,42 @@ sealed partial class Window_ : Window
     public Window_(string first)
     {
         Title = "ITACHI settings"; Width = 1160; Height = 800; MinWidth = 860; MinHeight = 480; WindowStartupLocation = WindowStartupLocation.CenterScreen; Background = Ground; FontFamily = Anek; UseLayoutRounding = true; TextOptions.SetTextFormattingMode(this, TextFormattingMode.Ideal);
-        _pages = [("Start", Start), ("You", You), ("AI", Ai), ("Offline", Offline), ("Voice", Voice), ("Connections", Connections), ("Permissions", Permissions), ("Memory", Memory_), ("Day", Day), ("Behaviour", Behaviour), ("History", History), ("Usage", Usage), ("About", About)];
+        _pages = [("Start", Start), ("You", You), ("AI", Ai), ("Models", Models_), ("Skills", Skills_), ("Offline", Offline), ("Voice", Voice), ("Connections", Connections), ("Permissions", Permissions), ("Memory", Memory_), ("Day", Day), ("Behaviour", Behaviour), ("History", History), ("Usage", Usage), ("About", About)];
         foreach (var (n, _) in _pages) { var b = Do(n, () => Go(n), Faint, 18); b.Margin = new(0, 0, 0, 7); _nav.Children.Add(b); }
         _scroll = new() { Content = _page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false }; _scroll.Resources.Add(typeof(System.Windows.Controls.Primitives.ScrollBar), Thin); _scroll.SizeChanged += (_, e) => _page.Width = Math.Min(860, Math.Max(400, e.NewSize.Width - 40));
         var g = new Grid { Margin = new(48, 36, 32, 22) }; g.ColumnDefinitions.Add(new() { Width = new(168) }); g.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) }); g.RowDefinitions.Add(new() { Height = new(1, GridUnitType.Star) }); g.RowDefinitions.Add(new() { Height = GridLength.Auto });
         g.Children.Add(_nav); Grid.SetColumn(_scroll, 1); g.Children.Add(_scroll); Grid.SetRow(_say, 1); Grid.SetColumn(_say, 1); _say.Margin = new(0, 12, 0, 0); _say.MinHeight = 24; AutomationProperties.SetLiveSetting(_say, AutomationLiveSetting.Polite); g.Children.Add(_say); Content = g;
         Say = s => Dispatcher.Invoke(() => { _say.Text = s; }); SourceInitialized += (_, _) => { var h = new WindowInteropHelper(this).Handle; int on = 1, ground = 0x110F0D; DwmSetWindowAttribute(h, 20, ref on, 4); DwmSetWindowAttribute(h, 35, ref ground, 4); DwmSetWindowAttribute(h, 34, ref ground, 4); };
         Loaded += async (_, _) => { try { await _core.Connect(4000); await Go(_pages.Any(p => p.Name == first) ? first : "AI"); } catch (Exception e) when (e is TimeoutException or IOException) { _page.Children.Add(Text("ITACHI isn't running. Start it, then open this window again.", 20).Gap(t: 60)); } }; Closed += (_, _) => _core.Dispose();
+        Closing += async (_, e) =>
+        {
+            if (_leaving) return;
+            e.Cancel = true; _leaving = true;
+            try { await Settle(); } finally { _ = Dispatcher.BeginInvoke(new Action(Close)); }
+        };
     }
 
     async Task Go(string name)
     {
-        var n = ++_turn; _at = name; foreach (var b in _nav.Children.OfType<Button>()) ((TextBlock)b.Content).Foreground = AutomationProperties.GetName(b) == name ? Ice : Faint;
+        var n = ++_turn; _at = name; await Settle(); if (n != _turn) return; foreach (var b in _nav.Children.OfType<Button>()) ((TextBlock)b.Content).Foreground = AutomationProperties.GetName(b) == name ? Ice : Faint;
         _set = (await Call("settings")).Deserialize<Dictionary<string, string>>() ?? []; if (n != _turn) return; _page.Children.Clear(); _say.Text = ""; _scroll.ScrollToTop(); await _pages.First(p => p.Name == name).Draw();
     }
-    Task<JsonElement> Call(string m, object? a = null) => _core.Call(m, a ?? new { }, 600_000);
+    readonly List<Task> _writes = []; bool _leaving;
+    Task<JsonElement> Call(string m, object? a = null)
+    {
+        var call = _core.Call(m, a ?? new { }, 600_000);
+        if (m.EndsWith(".set") || m is "memory.correct") _writes.Add(call);
+        return call;
+    }
+    /// <summary>Saves whatever is still being typed and waits for every change to arrive, so nothing is read back stale or lost.</summary>
+    async Task Settle()
+    {
+        if (System.Windows.Input.Keyboard.FocusedElement is TextBox { Tag: Action save }) save();
+        var pending = _writes.ToArray();
+        try { await Task.WhenAll(pending); }
+        catch (Exception e) when (e is IOException or InvalidOperationException or TimeoutException or OperationCanceledException) { Say?.Invoke(e.Message); }
+        _writes.RemoveAll(t => t.IsCompleted);
+    }
     Func<string, Task> Keep(string key) => async v => { await Call("settings.set", new { key, value = v }); _set[key] = v; Say?.Invoke("Saved."); };
     string V(string k, string d) => _set.GetValueOrDefault(k) is { Length: > 0 } v ? v : d; bool On(string k) => V(k, "false") is "true" or "1" or "on";
     void Put(params UIElement[] e) { foreach (var x in e) _page.Children.Add(x); }

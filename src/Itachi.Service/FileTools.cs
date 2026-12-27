@@ -22,17 +22,17 @@ public static class FileTools
 
     sealed record Written(string Text, string Provider);
 
-    /// <summary>The code model first; the talking model when it is unavailable or out of quota.</summary>
+    /// <summary>The CODER models in order; the usual thinking path when none of them can answer.</summary>
     static async Task<Written> Author(Kernel k, string system, string ask, CancellationToken c)
     {
-        if (k.Cloud.Available && k.Cloud.CodeModel is { } model)
-            try { return new(await k.Cloud.WriteCode(system, ask, model, c), model); }
-            catch (Exception e) when (!c.IsCancellationRequested)
+        if (k.Cloud.Available)
+            try { var (text, model) = await k.Cloud.Write(Role.Coder, system, ask, 18000, c); return new(text, model); }
+            catch (Exception e) when (!c.IsCancellationRequested && e is HttpRequestException or InvalidOperationException)
             {
-                Log.Info($"code model {model}: {e.Message}");
-                k.Show(new("notice", [new Notice($"O modelo de código ({model}) falhou: {e.Message} Usando o modelo de conversa.", "warn")], null, 12));
+                Log.Info("coder models: " + e.Message);
+                k.Show(new("notice", [new Notice($"Os modelos de código falharam: {e.Message}", "warn")], null, 12));
             }
-        var t = await k.Cortex.Think(system, [("user", ask)], [], true, false, null, c, maxSteps: 0);
+        var t = await k.Cortex.Think(system, [("user", ask)], [], true, false, null, c, maxSteps: 0, role: Role.Coder);
         return new(t.Text, t.Provider);
     }
 

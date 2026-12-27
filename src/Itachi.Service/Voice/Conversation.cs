@@ -29,7 +29,29 @@ public sealed class Conversation : IVoice, IDisposable
         if (sp is Speaker heard) heard.Failed += m => Warn("Não consegui usar o alto-falante: " + m);
         _mic.Heard += f => { if (!_frames.IsAddingCompleted) _frames.TryAdd(f); }; new Thread(Listening) { IsBackground = true, Name = "ears", Priority = ThreadPriority.AboveNormal }.Start(); _tick = new(_ => Tick(), null, 1000, 500);
         if (sp is Speaker s) s.Levelled += v => Level(v, true);
-        k.Events.Subscribe("settings.changed", e => { if (e.Payload.Str("key") is "voice.wake") Arm(); return Task.CompletedTask; });
+        k.Events.Subscribe("settings.changed", e => { Changed(e.Payload.Str("key") ?? ""); return Task.CompletedTask; });
+        k.Events.Subscribe("secret.changed", e => { if (e.Payload.Str("name") is "gemini") Changed("voice.key"); return Task.CompletedTask; });
+    }
+
+    volatile bool _stale; readonly Lock _earsGate = new();
+    /// <summary>Voice settings were fixed when a session or a detector was made, so those are made again.</summary>
+    void Changed(string key)
+    {
+        if (key == "voice.wake") { Arm(); return; }
+        if (key == "voice.microphone") { lock (_micGate) if (_mic.Running) { _mic.Stop(); _mic.Start(); } return; }
+        if (key is "voice.pause" or "voice.denoise") { lock (_earsGate) if (_ears is { } old) { _ears = Make(); _ears.EnableWake(_wake); old.Dispose(); } return; }
+        if (key is not ("voice.gemini" or "voice.provider" or "voice.model" or "voice.model2" or "voice.words" or "voice.key" or "address" or "about")) return;
+        _rest = default; _why = ""; _natural.Reset(); _thread.Handle = null; _stale = true; // a resumed session would keep the old voice
+        Refresh();
+    }
+    /// <summary>Closes a live session made with older settings, as soon as nobody is in the middle of it.</summary>
+    void Refresh()
+    {
+        if (!_stale || State is Talk.Speaking or Talk.Thinking) return;
+        _stale = false;
+        if (_live is not { } live) return;
+        _live = null; live.Close();
+        if (State == Talk.Listening && Cloud) _ = Task.Run(Live);
     }
 
     public object Status() => new { state = State, provider = Provider, liveModel = _live?.Model, liveConnectMs = _live?.ConnectMs, fallback = _why.Length > 0 ? _why : null, microphone = _mic.Running ? _mic.Name : null, echoCancellation = _mic.Echo, wakeWord = _wake, recogniser = Whisper.Installed ? _asr.Running ? "running" : "ready" : "not installed", offlineVoice = _local.Available ? "kokoro" : "windows", latency = Latency() };
@@ -68,7 +90,7 @@ public sealed class Conversation : IVoice, IDisposable
                 var rms = 0f; foreach (var x in f) rms += x * x; rms = MathF.Sqrt(rms / f.Length); Level(rms, false);
                 if (State == Talk.Speaking) _echo = Math.Max(_echo * .995f, _out.Level * .5f);
                 _past.Enqueue(f); while (_past.Count > 1.6 * Mic.Rate / Mic.Frame) _past.Dequeue();
-                _ears?.EnableWake(_wake); _ears?.Hear(f);
+                lock (_earsGate) { _ears?.EnableWake(_wake); _ears?.Hear(f); }
                 if (_live is { Open: true } l && State is not (Talk.Off or Talk.Waiting)) { var held = Interlocked.Exchange(ref _held, null) ?? []; if (held.Count == 0 || held[^1] != f) held.Add(f); foreach (var x in held) _ = l.Hear(x).ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted); }
                 else if (_held is { } h && (h.Count == 0 || h[^1] != f)) { h.Add(f); if (h.Count > 15 * Mic.Rate / Mic.Frame) h.RemoveAt(0); }
             }
@@ -177,6 +199,7 @@ public sealed class Conversation : IVoice, IDisposable
 
     void Tick()
     {
+        Refresh();
         if (_gone) return;
         try
         {
@@ -310,6 +333,7 @@ public sealed class Conversation : IVoice, IDisposable
             Their order is enough. Never ask "shall I?" or ask for permission before opening, closing, clicking, playing, typing or switching something they told you to: do it, then say so in a few words. If a tool itself says approval is needed, and only then, ask once. To close an app use window with close.
             When they speak of "this excerpt", "this code", "this file", "the selection" or "this error" (in Portuguese "esse trecho", "esse código", "esse arquivo", "esse erro"), call editor_context at once. They have selected it in VS Code, so never ask which one before calling it. To change it, use file_edit with the selected text as the old passage, or code_write.
             For questions about their code project, such as where something is done or adding a feature, use code_search or project_map, then file_read what you found. Never guess about code you have not read. When writing code that depends on other files, pass them to code_write as related.
+            When the look of something on screen matters (design, images, charts, a picture of an error), call screen_see.
             For files, search yourself with file_find using the words they gave, then open the best match. Never ask for an exact file name.
             When they want something explained or shown visually, or ask for information about a topic "in visual style", call explain: it opens your own window with pictures and tabs, and you talk them through it. Use guide for "next tab", a tab by name, "continue" or "stop" while it is open.
             You also have a {(k.Settings.Get("eye") == "original" ? "deep focus" : "Sharingan and a Mangekyō Sharingan")} mode with its own animation, which your system switches by itself when they ask for it; never say you don't have it.

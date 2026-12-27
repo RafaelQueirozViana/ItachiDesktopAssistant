@@ -70,7 +70,7 @@ public sealed class Kernel : IDisposable
         Clock = clock ?? new SystemClock(); Started = Clock.Now; Paths.Data = data; Directory.CreateDirectory(data);
         Db = new(Path.Combine(data, "itachi.db")); Events = new(Db, Clock); Settings = new(Db, Clock); Memory = new(Db, Events, Clock); Work = new(Db, Events, Memory, Clock); Guardian = new(Db, Events, Settings, Clock);
         Briefer = new(Settings, Db, Clock); Attention = new(Db, Settings, Clock); Keeper = new(Settings, Attention, Clock); Predictor = new(Memory); Secrets = new(Path.Combine(data, "secrets")); Usage = new(Db, Settings, Clock);
-        if (Settings.Get("models.folder") is { Length: > 0 } models && Directory.Exists(models)) Paths.Models = models; Cloud = new(Settings, Secrets, Usage); Local = new(Settings); Local.Loading += () => { if (Clock.Now < TalkingUntil) Core("step", "Loading the local model"); }; Cortex = new(minds?.Invoke(this) ?? [Local, Cloud], Settings, Usage);
+        if (Settings.Get("models.folder") is { Length: > 0 } models && Directory.Exists(models)) Paths.Models = models; Cloud = new(Settings, Secrets, Usage); Cloud.Notice += Told; Local = new(Settings); Local.Loading += () => { if (Clock.Now < TalkingUntil) Core("step", "Loading the local model"); }; Cortex = new(minds?.Invoke(this) ?? [Local, Cloud], Settings, Usage);
         Pipe = new(Handle); Pipe.Failed += (w, e) => Log.Error("pipe " + w, e); Events.Failed += (w, e) => Log.Error("event " + w, e);
         Hands = new(new PipePointer(Pipe)); Assistant = new(this); Explainer = new(this); Chats = new(this); Workflows = new(this); Reminders = new(this); MoreTools.AddRange(Chats.Tools());
     }
@@ -90,6 +90,14 @@ public sealed class Kernel : IDisposable
     public Surroundings Around() { double? gb = null; try { gb = new DriveInfo(Path.GetPathRoot(Paths.Data)!).AvailableFreeSpace / 1e9; } catch (IOException) { } return new(gb, [.. Db.Query("SELECT id,detail FROM connectors WHERE state='broken'", null, r => (r.Str("id"), r.Str("detail")))]); }
     public List<Issue> Issues(Plan plan) => Predictor.Look(plan, Work.Deals(), Work.Payments(), Around());
     public string[] ProjectWords() => ActivityReader.Keywords(Work.All().Select(t => t.Title).Concat(Memory.Entities("video").Take(12).Select(e => e.Name)));
+
+    readonly Dictionary<string, DateTime> _told = [];
+    /// <summary>Says once a minute at most that a model failed or that another took over.</summary>
+    void Told(string message)
+    {
+        lock (_told) { if (_told.GetValueOrDefault(message) > DateTime.UtcNow) return; _told[message] = DateTime.UtcNow.AddMinutes(1); }
+        Show(new("notice", [new Itachi.Core.Mind.Notice(message, "warn")], null, 9));
+    }
 
     // ---- presentation: the one place where things become visible or audible
     public void Show(Scene s) => Pipe.Broadcast("scene", new { scene = s.Checked(Paths.In("media")) });

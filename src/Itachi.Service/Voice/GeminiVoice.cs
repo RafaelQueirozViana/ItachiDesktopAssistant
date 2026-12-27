@@ -15,6 +15,7 @@ public sealed class GeminiVoice(Func<string?> key, Func<string> voice, Func<stri
     DateTime _rest;
     public TimeSpan Patience { get; set; } = TimeSpan.FromSeconds(12);
 
+    public void Reset() => _rest = default;
     public string Id => "gemini-tts";
     public bool Available => key() is { Length: > 0 } && DateTime.UtcNow >= _rest;
 

@@ -2,7 +2,7 @@
   "name": "itachi-bridge",
   "displayName": "ITACHI Bridge",
   "description": "Tells ITACHI which file and selection you are on, and shows its changes as a diff.",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "publisher": "itachi",
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/RafaelQueirozViana/ItachiDesktopAssistant" },

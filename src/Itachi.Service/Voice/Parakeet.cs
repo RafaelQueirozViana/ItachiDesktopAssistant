@@ -1,3 +1,4 @@
+using Itachi.Core;
 using Itachi.Service;
 using SherpaOnnx;
 

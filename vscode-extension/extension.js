@@ -40,8 +40,16 @@ async function showDiff() {
     const r = JSON.parse(fs.readFileSync(request, 'utf8'));
     seen = stat.mtimeMs;
     const inside = p => path.resolve(p).startsWith(proposals);
-    if (r.pid !== process.pid || !inside(r.before) || !inside(r.after)) return;
-    await vscode.commands.executeCommand('vscode.diff', vscode.Uri.file(r.before), vscode.Uri.file(r.after), r.title, { preview: true, preserveFocus: true });
+    const files = r.files || [r];
+    if (r.pid !== process.pid || !files.every(f => inside(f.before) && inside(f.after))) return;
+    const uri = p => vscode.Uri.file(p);
+    if (files.length > 1) {
+      try { // one list with every file; VS Code before 1.86 doesn't have it
+        await vscode.commands.executeCommand('vscode.changes', r.title, files.map(f => [uri(f.after), uri(f.before), uri(f.after)]));
+        return;
+      } catch (e) { console.error('ITACHI bridge', e); }
+    }
+    for (const f of files) await vscode.commands.executeCommand('vscode.diff', uri(f.before), uri(f.after), f.title, { preview: files.length === 1, preserveFocus: true });
   } catch (e) { if (e.code !== 'ENOENT') console.error('ITACHI bridge', e); }
 }
 

@@ -46,11 +46,11 @@ public sealed class VoiceTests : IDisposable
     }
 
     [Fact]
-    public void Edge_is_the_default_and_an_offline_choice_stays_offline()
+    public void Gemini_is_the_default_and_an_offline_choice_stays_offline()
     {
         using var k = new Kernel(Path.Combine(_dir, "data"));
-        Assert.Equal("edge", Conversation.Engine(k.Settings));
+        Assert.Equal("gemini", Conversation.Engine(k.Settings));
         k.Settings.Set("voice.provider", "local", Origin.Owner); Assert.Equal("kokoro", Conversation.Engine(k.Settings));
-        k.Settings.Set("voice.engine", "gemini", Origin.Owner); Assert.Equal("gemini", Conversation.Engine(k.Settings));
+        k.Settings.Set("voice.engine", "edge", Origin.Owner); Assert.Equal("edge", Conversation.Engine(k.Settings));
     }
 }

@@ -31,19 +31,26 @@ public sealed class EditorBridge(string home)
     }
 
     /// <summary>Shows current and proposed text side by side. False when no window is there to show it.</summary>
-    public bool Propose(string path, string content)
+    public bool Propose(string path, string content) => ProposeAll([(path, content)]);
+
+    public bool ProposeAll(IReadOnlyList<(string Path, string Content)> files)
     {
-        var w = Windows().FirstOrDefault(); if (w == null) return false;
+        var w = Windows().FirstOrDefault(); if (w == null || files.Count == 0) return false;
         try
         {
             var all = Path.Combine(home, "proposals"); Directory.CreateDirectory(all);
             foreach (var old in Directory.GetDirectories(all)) if (Directory.GetCreationTimeUtc(old) < DateTime.UtcNow.AddHours(-2)) Directory.Delete(old, true);
-            var dir = Path.Combine(all, Guid.NewGuid().ToString("N")); var name = Path.GetFileName(path);
-            var before = Path.Combine(dir, "atual", name); var after = Path.Combine(dir, "proposta", name);
-            Directory.CreateDirectory(Path.GetDirectoryName(before)!); Directory.CreateDirectory(Path.GetDirectoryName(after)!);
-            System.IO.File.WriteAllText(before, System.IO.File.Exists(path) ? System.IO.File.ReadAllText(path) : "");
-            System.IO.File.WriteAllText(after, content);
-            System.IO.File.WriteAllText(Path.Combine(home, "diff.json"), JsonSerializer.Serialize(new { pid = w.Pid, before, after, title = $"ITACHI: {name} (atual ↔ proposta)" }, Web));
+            var shown = files.Select(f =>
+            {
+                var dir = Path.Combine(all, Guid.NewGuid().ToString("N")); var name = Path.GetFileName(f.Path);
+                var before = Path.Combine(dir, "atual", name); var after = Path.Combine(dir, "proposta", name);
+                Directory.CreateDirectory(Path.GetDirectoryName(before)!); Directory.CreateDirectory(Path.GetDirectoryName(after)!);
+                System.IO.File.WriteAllText(before, System.IO.File.Exists(f.Path) ? System.IO.File.ReadAllText(f.Path) : "");
+                System.IO.File.WriteAllText(after, f.Content);
+                return new { before, after, title = $"ITACHI: {name} (atual ↔ proposta)" };
+            }).ToList();
+            var title = shown.Count == 1 ? shown[0].title : $"ITACHI: {shown.Count} arquivos propostos";
+            System.IO.File.WriteAllText(Path.Combine(home, "diff.json"), JsonSerializer.Serialize(new { pid = w.Pid, before = shown[0].before, after = shown[0].after, title, files = shown }, Web));
             return true;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }

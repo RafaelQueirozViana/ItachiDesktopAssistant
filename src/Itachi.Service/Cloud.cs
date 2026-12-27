@@ -93,7 +93,7 @@ public sealed class CloudMind(Settings settings, Secrets secrets, Usage usage) :
     /// Asks the category's models in order. The same conversation, tool results included, goes to the next one,
     /// so a switch in the middle of a task loses nothing and repeats no action.
     /// </summary>
-    public async Task<JsonElement> Chat(Role role, bool privateOnly, JsonArray messages, JsonArray? tools, bool deep, int maxTokens, JsonNode? schema, bool must, CancellationToken c)
+    public async Task<JsonElement> Chat(Role role, bool privateOnly, JsonArray messages, JsonArray? tools, bool deep, int maxTokens, JsonNode? schema, bool must, CancellationToken c, Action<string>? onText = null)
     {
         var config = Roles.Load(settings, role); var image = HasImage(messages); var name = Roles.Name(role).ToUpperInvariant();
         var fit = config.Targets.Where(t => Usable(t) && (!privateOnly || settings.Flag("cloud.private") || Local(settings, t.Provider)) && (!image || Roles.Sees(t))).ToList();
@@ -101,6 +101,8 @@ public sealed class CloudMind(Settings settings, Secrets secrets, Usage usage) :
         if (now.Count == 0) throw new InvalidOperationException(fit.Count > 0 ? $"Every model for {name} is resting after failing. Try again in {(int)fit.Min(Resting).TotalSeconds + 1} seconds."
             : $"No model is ready for {name}{(image ? " that can see images" : "")}. Open settings, Models.");
         Exception? last = null;
+        // Once part of an answer has been spoken, a backup must not start speaking over from the beginning.
+        var spoken = false; Action<string>? forward = onText == null ? null : t => { spoken = true; onText(t); };
         for (var i = 0; i < now.Count; i++)
         {
             var t = now[i]; var p = Provider.Of(t.Provider)!;
@@ -108,7 +110,7 @@ public sealed class CloudMind(Settings settings, Secrets secrets, Usage usage) :
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(c); limit.CancelAfter(Patience(role));
             try
             {
-                var d = await One(p, t.Model, config, messages, tools, deep, maxTokens, schema, must, limit.Token);
+                var d = await One(p, t.Model, config, messages, tools, deep, maxTokens, schema, must, limit.Token, spoken ? null : forward);
                 if (i > 0) Notice?.Invoke($"{name}: agora usando {p.Name}, {t.Model}.");
                 return d;
             }
@@ -151,7 +153,7 @@ public sealed class CloudMind(Settings settings, Secrets secrets, Usage usage) :
         return body;
     }
 
-    async Task<JsonElement> One(Provider p, string model, RoleConfig config, JsonArray messages, JsonArray? tools, bool deep, int maxTokens, JsonNode? schema, bool must, CancellationToken c)
+    async Task<JsonElement> One(Provider p, string model, RoleConfig config, JsonArray messages, JsonArray? tools, bool deep, int maxTokens, JsonNode? schema, bool must, CancellationToken c, Action<string>? onText = null)
     {
         var signed = false;
         // Services differ in which options they accept. What one refuses is left out from then on, for that model.
@@ -161,21 +163,65 @@ public sealed class CloudMind(Settings settings, Secrets secrets, Usage usage) :
             var body = Body(p.Id, model, config, messages, tools, deep, maxTokens, schema, must, Has);
             if (signed) foreach (var m in (JsonArray)body["messages"]!) if (m?["tool_calls"] is JsonArray { Count: > 0 } calls && calls[0] is JsonObject first && first["extra_content"] == null)
                 first["extra_content"] = new JsonObject { ["google"] = new JsonObject { ["thought_signature"] = "skip_thought_signature_validator" } };
-            using var q = Ask(p, HttpMethod.Post, "/chat/completions"); q.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"); using var r = await _http.SendAsync(q, c);
+            if (onText != null && Has("stream")) { body["stream"] = true; if (Has("stream_options")) body["stream_options"] = new JsonObject { ["include_usage"] = true }; }
+            using var q = Ask(p, HttpMethod.Post, "/chat/completions"); q.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"); using var r = await _http.SendAsync(q, HttpCompletionOption.ResponseHeadersRead, c);
             var code = (int)r.StatusCode;
             if (r.IsSuccessStatusCode && code != 202)
             {
-                var d = await r.Content.ReadFromJsonAsync<JsonElement>(c); if (!d.TryGetProperty("choices", out var ch) || ch.ValueKind != JsonValueKind.Array || ch.GetArrayLength() == 0) throw new Refused($"{p.Name} sent no answer.", 0);
+                var streamed = r.Content.Headers.ContentType?.MediaType == "text/event-stream";
+                var d = streamed ? await Assemble(await r.Content.ReadAsStreamAsync(c), onText ?? (_ => { }), c) : await r.Content.ReadFromJsonAsync<JsonElement>(c); if (!d.TryGetProperty("choices", out var ch) || ch.ValueKind != JsonValueKind.Array || ch.GetArrayLength() == 0) throw new Refused($"{p.Name} sent no answer.", 0);
                 var u = d.TryGetProperty("usage", out var x) && x.ValueKind == JsonValueKind.Object ? x : default;
-                usage.Add(p.Id, (long)(u.Num("prompt_tokens") ?? 0), (long)(u.Num("completion_tokens") ?? 0)); return d;
+                usage.Add(p.Id, (long)(u.Num("prompt_tokens") ?? 0), (long)(u.Num("completion_tokens") ?? 0));
+                if (!streamed && onText != null && ch[0].TryGetProperty("message", out var whole) && whole.Str("content") is { Length: > 0 } said) onText(said);
+                return d;
             }
             if (code == 202) throw new Refused($"{p.Name} is too busy and queued the request.", code);
             var why = await r.Content.ReadAsStringAsync(c);
             if (code == 400 && p.Id == "gemini" && !signed && why.Contains("thought_signature")) { signed = true; continue; }
-            var refused = code is 400 or 422 && i < 6 ? new[] { "reasoning_effort", "response_format", "tool_choice", "max_tokens", "temperature", "top_p" }.FirstOrDefault(o => body.ContainsKey(o) && (why.Contains(o) || o == "response_format" && why.Contains("schema"))) : null;
+            var refused = code is 400 or 422 && i < 6 ? new[] { "stream_options", "stream", "reasoning_effort", "response_format", "tool_choice", "max_tokens", "temperature", "top_p" }.FirstOrDefault(o => body.ContainsKey(o) && (why.Contains(o) || o == "response_format" && why.Contains("schema"))) : null;
             if (refused != null) { lock (_without) _without.Add($"{p.Id}/{model}/{refused}"); continue; }
             throw new Refused(Explain(p, code, why), code, r.Headers.RetryAfter?.Delta);
         }
+    }
+
+    /// <summary>Puts a streamed answer back together, in the shape of an ordinary one, passing the words on as they come.</summary>
+    public static async Task<JsonElement> Assemble(Stream stream, Action<string> onText, CancellationToken c)
+    {
+        using var lines = new StreamReader(stream);
+        var text = new StringBuilder(); var calls = new List<(int Index, JsonObject Call)>(); string? finish = null, model = null; JsonNode? usage = null; var done = false;
+        while (await lines.ReadLineAsync(c) is { } line)
+        {
+            if (!line.StartsWith("data:")) continue;
+            var data = line[5..].Trim();
+            if (data == "[DONE]") { done = true; break; }
+            var d = JsonNode.Parse(data)!;
+            if (d["error"] != null) throw new HttpRequestException("The service stopped in the middle of its answer.");
+            model ??= d["model"]?.GetValue<string>();
+            if (d["usage"] is JsonObject u) usage = u.DeepClone();
+            if (d["choices"] is not JsonArray { Count: > 0 } choices) continue;
+            finish = choices[0]!["finish_reason"]?.GetValue<string>() ?? finish;
+            if (choices[0]!["delta"] is not JsonObject delta) continue;
+            if (delta["content"] is JsonValue v && v.GetValue<string>() is { Length: > 0 } words) { text.Append(words); onText(words); }
+            if (delta["tool_calls"] is not JsonArray parts) continue;
+            foreach (var part in parts.OfType<JsonObject>())
+            {
+                var f = part["function"] as JsonObject; var id = part["id"]?.GetValue<string>();
+                var index = part["index"]?.GetValue<int>() ?? -1;
+                // Some services number the pieces; others only give an id or a name when a new call starts.
+                var at = index >= 0 ? calls.FindIndex(x => x.Index == index) : id != null || f?["name"] != null ? -1 : calls.Count - 1;
+                if (at < 0) { calls.Add((index, new JsonObject { ["id"] = id ?? "call_" + calls.Count, ["type"] = "function", ["function"] = new JsonObject { ["name"] = "", ["arguments"] = "" } })); at = calls.Count - 1; }
+                var call = calls[at].Call; var into = (JsonObject)call["function"]!;
+                if (f?["name"]?.GetValue<string>() is { Length: > 0 } name) into["name"] = name;
+                if (f?["arguments"]?.GetValue<string>() is { } args) into["arguments"] = into["arguments"]!.GetValue<string>() + args;
+                if (part["extra_content"] is { } extra) call["extra_content"] = extra.DeepClone();
+            }
+        }
+        if (!done && finish == null) throw new IOException("The answer was cut off.");
+        var message = new JsonObject { ["role"] = "assistant", ["content"] = text.ToString() };
+        if (calls.Count > 0) message["tool_calls"] = new JsonArray([.. calls.Select(x => (JsonNode)x.Call)]);
+        var all = new JsonObject { ["model"] = model, ["choices"] = new JsonArray(new JsonObject { ["message"] = message, ["finish_reason"] = finish }) };
+        if (usage != null) all["usage"] = usage;
+        return JsonSerializer.SerializeToElement(all);
     }
 
     /// <summary>One answer without tools, for writing code or looking at a picture.</summary>

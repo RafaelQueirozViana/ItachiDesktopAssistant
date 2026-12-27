@@ -116,7 +116,7 @@ public sealed partial class Cortex(IEnumerable<IMind> minds, Settings settings, 
     [System.Text.RegularExpressions.GeneratedRegex(@"<\|?/?tool_(call|response)\|?>.*?(<\|?/?tool_(call|response)\|?>|$)|\bcall:\w+\{[^}]*\}", System.Text.RegularExpressions.RegexOptions.Singleline)] private static partial System.Text.RegularExpressions.Regex Leak();
     static string Cut(string s, int n) => s.Length <= n ? s : s[..n] + " …(shortened)";
 
-    public async Task<Thought> Think(string system, IEnumerable<(string Role, string Text)> talk, IReadOnlyList<Tool> tools, bool deep, bool privateOnly, Action<string>? step, CancellationToken c, int maxSteps = 10, Func<string, bool>? taints = null, bool must = false, Role? role = null)
+    public async Task<Thought> Think(string system, IEnumerable<(string Role, string Text)> talk, IReadOnlyList<Tool> tools, bool deep, bool privateOnly, Action<string>? step, CancellationToken c, int maxSteps = 10, Func<string, bool>? taints = null, bool must = false, Role? role = null, SpeechStream? spoken = null)
     {
         var w = Stopwatch.StartNew(); Exception? last = null;
         foreach (var m in Order(privateOnly))
@@ -130,7 +130,8 @@ public sealed partial class Cortex(IEnumerable<IMind> minds, Settings settings, 
                 {
                     c.ThrowIfCancellationRequested();
                     var forced = must && steps == 0; var offered = forced || steps < maxSteps ? specs : null;
-                    var d = m is CloudMind cloud ? await cloud.Chat(role ?? (deep ? Role.Smart : Role.Fast), privateOnly, msgs, offered, deep, deep ? 3000 : 900, null, forced, c)
+                    spoken?.NewStep();
+                    var d = m is CloudMind cloud ? await cloud.Chat(role ?? (deep ? Role.Smart : Role.Fast), privateOnly, msgs, offered, deep, deep ? 3000 : 900, null, forced, c, spoken == null ? null : spoken.Push)
                         : forced ? await m.Must(msgs, specs, deep, deep ? 3000 : 900, c) : await m.Chat(msgs, offered, deep, deep ? 3000 : 900, null, c);
                     var msg = d.GetProperty("choices")[0].GetProperty("message"); if (m.Id == "local") usage.Add("local", (long)(d.GetProperty("usage").Num("prompt_tokens") ?? 0), (long)(d.GetProperty("usage").Num("completion_tokens") ?? 0));
                     if (!msg.TryGetProperty("tool_calls", out var calls) || calls.ValueKind != JsonValueKind.Array || calls.GetArrayLength() == 0)

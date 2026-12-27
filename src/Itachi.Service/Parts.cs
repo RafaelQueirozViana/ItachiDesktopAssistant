@@ -29,6 +29,8 @@ public sealed class Parts(HttpClient? http = null, Download[]? list = null)
     public static readonly Download[] Standard =
     [
         new("voice", "Offline voice", "Speaks English and Hindi without the internet. Runs on the processor.", "", [new(GH + "/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2", 349886476, "60703707bc05ccd48d60e1eb723f38b07d6e474795a0b6a588d7220400e0f7a4", "audio", "audio/kokoro-multi-lang-v1_0/model.onnx")]),
+        new("hearing.cpu", "Offline hearing, any PC", "Understands Portuguese and other European languages without the internet, on the processor. Recommended for AMD graphics.", "About 1 GB of memory.",
+            [new(GH + "/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2", 488140948, "45894326b0394a80b928be7f80dad937e94275acd0ebbd8de356c95f4d539f9d", "asr", "asr/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/encoder.int8.weights")]),
         new("hearing", "Offline hearing", "Understands speech without the internet, and makes subtitles.", "An NVIDIA card with 4 GB.",
         [
             new(HF + "/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin", 574041195, "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2", "asr/ggml-large-v3-turbo-q5_0.bin"),
@@ -130,7 +132,7 @@ public sealed class Parts(HttpClient? http = null, Download[]? list = null)
         {
             if (x.Proof == null) { File.Delete(Full(x.To)); continue; }
             // "audio" is shared with other models, so there only this archive's own folder goes.
-            var at = Full(x.To == "audio" ? "audio/" + x.Proof.Split('/')[1] : x.To); if (Directory.Exists(at)) Directory.Delete(at, true);
+            var at = Full(x.To is "audio" or "asr" ? x.To + "/" + x.Proof.Split('/')[1] : x.To); if (Directory.Exists(at)) Directory.Delete(at, true);
         }
     }
 }

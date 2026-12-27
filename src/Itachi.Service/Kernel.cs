@@ -11,6 +11,8 @@ namespace Itachi.Service;
 
 public interface IVoice
 {
+    /// <summary>Starts speaking a reply that is still being written. Null when it can't be spoken that way.</summary>
+    SpeechStream? Begin(string lang) => null;
     /// <summary>Says something aloud. Completes when it has been said, interrupted or declined.</summary>
     Task Say(string text, string lang, CancellationToken c = default);
     void Hush();
